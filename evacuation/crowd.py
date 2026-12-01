@@ -1,0 +1,654 @@
+"""Concurrent multi-agent crowd evacuation simulation engine.
+
+Supports:
+- Heterogeneous per-agent algorithm assignment via the pluggable
+  ``evacuation.algorithms`` registry (each robot can run a different algorithm!)
+- Concurrent multi-threaded planning waves via ``ThreadPoolExecutor``
+- Physical cell capacity & edge-swap conflict resolution
+- Dynamic exit self-balancing and non-overlapping outdoor assembly formation
+- Per-algorithm summary breakdown when multiple algorithms run together
+"""
+from __future__ import annotations
+
+import math
+import time
+from collections import Counter, defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Set, Tuple
+
+from evacuation.algorithms import PlanContext, get_algorithm, has_algorithm
+from evacuation.hazard import HazardField
+from evacuation.planner import compute_safe_exits
+from evacuation.reward import (
+    PHASE_INCAPACITATED,
+    PHASE_SAFE,
+    PHASE_TO_ASSEMBLY,
+    PHASE_TO_EXIT,
+    RewardConfig,
+    build_observation,
+    compute_fed_increment,
+    evaluate_transition,
+)
+from evacuation.world import Coord, EvacuationWorld
+
+
+@dataclass
+class AgentState:
+    agent_id: str
+    algorithm: str
+    color: str
+    start: Coord
+    start_floor: int
+    pos: Coord
+    prev_pos: Optional[Coord]
+    phase: str
+    fed: float
+    assembly_slot: Coord
+    plan: List[Coord]
+    plan_idx: int
+    stall_ticks: int = 0
+    total_reward: float = 0.0
+    reward_breakdown: Dict[str, float] = None
+    exit_tick: Optional[int] = None
+    assembly_tick: Optional[int] = None
+    exit_used: Optional[Coord] = None
+    peak_heat: float = 0.0
+    peak_smoke: float = 0.0
+    cum_heat: float = 0.0
+    cum_smoke: float = 0.0
+    replan_count: int = 0
+    history: List[dict] = None
+
+    def __post_init__(self):
+        if self.reward_breakdown is None:
+            self.reward_breakdown = {
+                "progress": 0.0,
+                "time": 0.0,
+                "heat": 0.0,
+                "smoke": 0.0,
+                "fire_margin": 0.0,
+                "crowd": 0.0,
+                "turnback": 0.0,
+                "milestone": 0.0,
+                "lethal": 0.0,
+            }
+        if self.history is None:
+            self.history = []
+
+
+FLOOR_COLORS = {
+    0: "#38bdf8",
+    1: "#22c55e",
+    2: "#f59e0b",
+    3: "#a855f7",
+    4: "#ec4899",
+}
+
+
+def sample_distributed_starts(
+    world: EvacuationWorld,
+    fire_positions: List[Coord],
+    count: int = 30,
+    seed: int = 42,
+) -> List[Coord]:
+    """Deterministically sample ``count`` well-spaced indoor starting positions across 1F–4F."""
+    import random
+
+    rng = random.Random(seed)
+    count = max(1, min(count, 80))
+    if count <= 4:
+        floor_quotas = {f: (1 if f <= count else 0) for f in (1, 2, 3, 4)}
+    else:
+        q1 = max(1, round(count * 0.27))
+        q2 = max(1, round(count * 0.27))
+        q3 = max(1, round(count * 0.26))
+        q4 = max(1, count - q1 - q2 - q3)
+        floor_quotas = {1: q1, 2: q2, 3: q3, 4: q4}
+
+    selected: List[Coord] = []
+    min_sep = 5 if count <= 35 else 3
+    for f, quota in floor_quotas.items():
+        if quota <= 0:
+            continue
+        pool = [
+            n
+            for n in world.indoor
+            if world.floors[n] == f
+            and n not in world.is_stair
+            and all(abs(n[0] - fp[0]) + abs(n[1] - fp[1]) + abs(n[2] - fp[2]) >= 5 for fp in fire_positions)
+        ]
+        rng.shuffle(pool)
+        picked_floor: List[Coord] = []
+        for cand in pool:
+            if all(abs(cand[0] - p[0]) + abs(cand[2] - p[2]) >= min_sep for p in picked_floor):
+                picked_floor.append(cand)
+            if len(picked_floor) >= quota:
+                break
+        # Fallback if strict spacing didn't fill quota
+        if len(picked_floor) < quota:
+            used = set(picked_floor)
+            for cand in pool:
+                if cand not in used:
+                    picked_floor.append(cand)
+                    used.add(cand)
+                if len(picked_floor) >= quota:
+                    break
+        selected.extend(picked_floor)
+    return selected[:count]
+
+
+def build_crowd_reservation_fields(
+    agents: List[AgentState],
+    world: EvacuationWorld,
+    current_tick: int,
+    horizon: int = 45,
+) -> Tuple[Dict[int, Dict[Coord, int]], Dict[int, Dict[Coord, float]]]:
+    """Project all active agents' current plans into space-time crowd density maps."""
+    cell_occ: Dict[int, Dict[Coord, int]] = defaultdict(lambda: defaultdict(int))
+    local_occ: Dict[int, Dict[Coord, float]] = defaultdict(lambda: defaultdict(float))
+    edges = world.edges
+
+    for ag in agents:
+        if ag.phase in (PHASE_SAFE, PHASE_INCAPACITATED):
+            continue
+        rem = ag.plan[ag.plan_idx :]
+        if not rem:
+            rem = [ag.pos]
+        for dt in range(1, min(horizon + 1, len(rem))):
+            t_abs = current_tick + dt
+            c = rem[dt]
+            cell_occ[t_abs][c] += 1
+            for nb in edges[c]:
+                local_occ[t_abs][nb] += 0.5
+    return cell_occ, local_occ
+
+
+def run_concurrent_crowd_simulation(
+    starts: Optional[List[Coord]] = None,
+    exits: List[Coord] = None,
+    assembly_points: List[Coord] = None,
+    world: EvacuationWorld = None,
+    hazard: HazardField = None,
+    cfg: RewardConfig = RewardConfig(),
+    algorithm: str = "reward_driven",
+    agent_specs: Optional[List[dict]] = None,
+    max_ticks: int = 210,
+    replan_interval: int = 8,
+    max_workers: int = 8,
+) -> dict:
+    """Execute concurrent multi-agent crowd evacuation (supporting per-agent algorithms!).
+
+    Callers may pass either:
+    - ``agent_specs``: list of ``{"id": "R01", "start": [x,y,z], "algorithm": "reward_driven"}``
+    - or ``starts`` + uniform ``algorithm`` (backward-compatible).
+    """
+    t_wall_start = time.perf_counter()
+
+    # Normalize agent specifications
+    resolved_specs: List[dict] = []
+    if agent_specs is not None:
+        for idx, spec in enumerate(agent_specs):
+            aid = str(spec.get("id") or f"R{idx + 1:02d}")
+            raw_pos = tuple(int(v) for v in spec["start"])
+            pos = world.snap_node(raw_pos)
+            algo_id = str(spec.get("algorithm") or algorithm)
+            if not has_algorithm(algo_id):
+                algo_id = "reward_driven"
+            resolved_specs.append({"id": aid, "start": pos, "algorithm": algo_id, "params": spec.get("params")})
+    else:
+        for idx, st in enumerate(starts or []):
+            resolved_specs.append({"id": f"R{idx + 1:02d}", "start": st, "algorithm": algorithm, "params": None})
+
+    # Precompute geodesic potential fields
+    active_exits = compute_safe_exits(exits, hazard, 0)
+    exit_set = set(active_exits)
+    exit_dist = world.geodesic_distances(active_exits)
+
+    # Precompute outdoor assembly safe zones (radius <= 8 outdoor)
+    asm_zones: Dict[Coord, Set[Coord]] = {}
+    for center in assembly_points:
+        asm_zones[center] = {
+            n
+            for n in world.outdoor
+            if n[1] <= 4 and abs(n[0] - center[0]) + abs(n[2] - center[2]) <= 8
+        }
+    all_asm_zone_cells: Set[Coord] = set().union(*asm_zones.values())
+    asm_joint_dist = world.geodesic_distances(assembly_points)
+
+    # Instantiate algorithm objects per agent
+    algo_instances = {}
+    agents: List[AgentState] = []
+    for spec in resolved_specs:
+        st = spec["start"]
+        fl = world.floors[st]
+        aid = spec["id"]
+        algo_id = spec["algorithm"]
+        algo_obj = get_algorithm(algo_id, spec.get("params"))
+        algo_instances[aid] = algo_obj
+        ag = AgentState(
+            agent_id=aid,
+            algorithm=algo_id,
+            color=FLOOR_COLORS.get(fl, "#38bdf8"),
+            start=st,
+            start_floor=fl,
+            pos=st,
+            prev_pos=None,
+            phase=PHASE_TO_ASSEMBLY if st in world.outdoor else PHASE_TO_EXIT,
+            fed=0.0,
+            assembly_slot=assembly_points[0],
+            plan=[st],
+            plan_idx=0,
+        )
+        obs0 = build_observation(
+            aid, st, None, 0, ag.phase, 0.0, world, hazard, exit_dist, asm_joint_dist, len(active_exits)
+        )
+        ag.history.append({
+            "t": 0,
+            "pos": list(st),
+            "floor": fl,
+            "phase": ag.phase,
+            "hp": 100.0,
+            "obs": obs0.to_summary_dict(),
+        })
+        agents.append(ag)
+
+    total_parallel_plan_calls = 0
+    total_parallel_wall_ms = 0.0
+    total_thread_cpu_ms = 0.0
+    congestion_events = 0
+    peak_cell_congestion = 1
+    tick_metrics: List[dict] = []
+
+    def plan_single_worker(
+        ag: AgentState,
+        tick: int,
+        cur_exit_set: Set[Coord],
+        cur_exit_dist: Dict[Coord, float],
+        crowd_snap: Optional[Dict[int, Dict[Coord, int]]],
+        local_crowd_snap: Optional[Dict[int, Dict[Coord, float]]],
+        occupied_asm_cells: Set[Coord],
+    ) -> Tuple[str, List[Coord], float]:
+        t_s = time.perf_counter()
+        if ag.phase == PHASE_TO_EXIT:
+            targets = cur_exit_set
+            pfield = cur_exit_dist
+        else:
+            targets = all_asm_zone_cells - occupied_asm_cells
+            if not targets:
+                targets = all_asm_zone_cells
+            pfield = asm_joint_dist
+
+        algo_obj = algo_instances[ag.agent_id]
+        ctx = PlanContext(
+            agent_id=ag.agent_id,
+            start=ag.pos,
+            prev_pos=ag.prev_pos,
+            start_tick=tick,
+            targets=targets,
+            potential_field=pfield,
+            phase=ag.phase,
+            world=world,
+            hazard=hazard,
+            reward_cfg=cfg,
+            crowd_field=crowd_snap if algo_obj.uses_crowd_field else None,
+            local_crowd_field=local_crowd_snap if algo_obj.uses_crowd_field else None,
+            fed=ag.fed,
+        )
+        path = algo_obj.plan(ctx)
+        if not path:
+            path = [ag.pos]
+        dt_ms = (time.perf_counter() - t_s) * 1000.0
+        return ag.agent_id, path, dt_ms
+
+    agent_by_id = {ag.agent_id: ag for ag in agents}
+    occupied_asm: Set[Coord] = set()
+    any_crowd_aware = any(algo_instances[ag.agent_id].uses_crowd_field for ag in agents)
+
+    with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(agents)))) as pool:
+        rounds = 2 if (any_crowd_aware and len(agents) > 1) else 1
+        for r_idx in range(rounds):
+            crowd_snap, local_snap = (
+                build_crowd_reservation_fields(agents, world, 0) if (r_idx > 0 and any_crowd_aware) else (None, None)
+            )
+            t_wave = time.perf_counter()
+            futures = [
+                pool.submit(plan_single_worker, ag, 0, exit_set, exit_dist, crowd_snap, local_snap, occupied_asm)
+                for ag in agents
+            ]
+            for fut in futures:
+                aid, path, cpu_ms = fut.result()
+                ag = agent_by_id[aid]
+                ag.plan = path
+                ag.plan_idx = 0
+                ag.replan_count += 1
+                total_parallel_plan_calls += 1
+                total_thread_cpu_ms += cpu_ms
+            total_parallel_wall_ms += (time.perf_counter() - t_wave) * 1000.0
+
+        final_tick = 0
+        for t in range(max_ticks):
+            active = [ag for ag in agents if ag.phase not in (PHASE_SAFE, PHASE_INCAPACITATED)]
+            if not active:
+                final_tick = t
+                break
+            final_tick = t + 1
+
+            new_safe = compute_safe_exits(exits, hazard, t)
+            exits_changed = set(new_safe) != exit_set
+            if exits_changed:
+                active_exits = new_safe
+                exit_set = set(active_exits)
+                exit_dist = world.geodesic_distances(active_exits)
+
+            to_replan: List[AgentState] = []
+            for ag in active:
+                algo_obj = algo_instances[ag.agent_id]
+                reason = False
+                if ag.plan_idx + 1 >= len(ag.plan):
+                    reason = True
+                elif exits_changed and ag.phase == PHASE_TO_EXIT:
+                    reason = True
+                elif ag.stall_ticks >= 2:
+                    reason = True
+                elif t > 0 and t % replan_interval == 0:
+                    reason = True
+                else:
+                    look = ag.plan[ag.plan_idx + 1 : min(len(ag.plan), ag.plan_idx + 8)]
+                    for k, cell in enumerate(look, start=1):
+                        if hazard.is_lethal(cell, t + k):
+                            reason = True
+                            break
+                        if algo_obj.uses_crowd_field and (
+                            hazard.get_heat(cell, t + k) > 0.45 or hazard.get_smoke(cell, t + k) > 0.55
+                        ):
+                            reason = True
+                            break
+                if reason:
+                    to_replan.append(ag)
+
+            if to_replan:
+                crowd_snap, local_snap = (
+                    build_crowd_reservation_fields(agents, world, t) if any_crowd_aware else (None, None)
+                )
+                occ_copy = set(occupied_asm)
+                t_wave = time.perf_counter()
+                futures = [
+                    pool.submit(plan_single_worker, ag, t, exit_set, exit_dist, crowd_snap, local_snap, occ_copy)
+                    for ag in to_replan
+                ]
+                for fut in futures:
+                    aid, path, cpu_ms = fut.result()
+                    ag = agent_by_id[aid]
+                    ag.plan = path
+                    ag.plan_idx = 0
+                    ag.replan_count += 1
+                    total_parallel_plan_calls += 1
+                    total_thread_cpu_ms += cpu_ms
+                total_parallel_wall_ms += (time.perf_counter() - t_wave) * 1000.0
+
+            def priority_key(ag: AgentState):
+                imm_risk = hazard.get_heat(ag.pos, t) * 2.0 + hazard.get_smoke(ag.pos, t) + ag.fed
+                rem = exit_dist.get(ag.pos, 999.0) if ag.phase == PHASE_TO_EXIT else asm_joint_dist.get(ag.pos, 999.0)
+                return (-imm_risk, rem, ag.agent_id)
+
+            ordered = sorted(active, key=priority_key)
+            t_next = t + 1
+            next_occ: Dict[Coord, int] = defaultdict(int)
+            for ag in agents:
+                if ag.phase == PHASE_SAFE:
+                    next_occ[ag.pos] += 1
+
+            used_edges: Set[Tuple[Coord, Coord]] = set()
+            chosen_next: Dict[str, Coord] = {}
+
+            for ag in ordered:
+                desired = ag.plan[ag.plan_idx + 1] if ag.plan_idx + 1 < len(ag.plan) else ag.pos
+                cap = 2 if (world.clearance[desired] >= 3 and desired not in world.is_stair and desired not in world.is_door) else 1
+                if desired in all_asm_zone_cells:
+                    cap = 3
+
+                swap_conflict = (desired, ag.pos) in used_edges and desired != ag.pos
+                if next_occ[desired] < cap and not swap_conflict and not hazard.is_lethal(desired, t_next):
+                    chosen = desired
+                    ag.plan_idx += 1
+                    ag.stall_ticks = 0
+                else:
+                    chosen = ag.pos
+                    congestion_events += 1
+                    ag.stall_ticks += 1
+                    if ag.stall_ticks >= 1:
+                        pfield = exit_dist if ag.phase == PHASE_TO_EXIT else asm_joint_dist
+                        best_alt = None
+                        best_alt_score = float("inf")
+                        risk_aware = algo_instances[ag.agent_id].uses_crowd_field
+                        for nb in world.edges[ag.pos]:
+                            nb_cap = 3 if nb in all_asm_zone_cells else (2 if world.clearance[nb] >= 3 else 1)
+                            if next_occ[nb] >= nb_cap or (nb, ag.pos) in used_edges or hazard.is_lethal(nb, t_next):
+                                continue
+                            sc = pfield.get(nb, 999.0)
+                            if risk_aware:
+                                sc += 15.0 * hazard.get_heat(nb, t_next) + 6.0 * hazard.get_smoke(nb, t_next)
+                            if sc < best_alt_score:
+                                best_alt_score = sc
+                                best_alt = nb
+                        if best_alt is not None and best_alt_score <= pfield.get(ag.pos, 999.0) + 2.5:
+                            chosen = best_alt
+                            ag.stall_ticks = 0
+
+                chosen_next[ag.agent_id] = chosen
+                next_occ[chosen] += 1
+                if chosen != ag.pos:
+                    used_edges.add((ag.pos, chosen))
+
+            peak_cell_congestion = max(peak_cell_congestion, max(next_occ.values()) if next_occ else 1)
+
+            for ag in agents:
+                if ag.phase in (PHASE_SAFE, PHASE_INCAPACITATED):
+                    ag.history.append({
+                        "t": t_next,
+                        "pos": list(ag.pos),
+                        "floor": world.floors[ag.pos],
+                        "phase": ag.phase,
+                        "hp": round(max(0.0, (1.0 - ag.fed) * 100.0), 1),
+                    })
+                    continue
+
+                nxt = chosen_next[ag.agent_id]
+                reached_exit_now = ag.phase == PHASE_TO_EXIT and (nxt in exit_set or nxt in world.outdoor)
+                reached_asm_now = (
+                    (ag.phase == PHASE_TO_ASSEMBLY or reached_exit_now)
+                    and nxt in all_asm_zone_cells
+                    and nxt not in occupied_asm
+                )
+                if reached_exit_now and ag.exit_tick is None:
+                    ag.exit_tick = t_next
+                    ag.exit_used = nxt
+                if reached_asm_now and ag.assembly_tick is None:
+                    ag.assembly_tick = t_next
+                    ag.assembly_slot = nxt
+                    occupied_asm.add(nxt)
+
+                pfield = exit_dist if ag.phase == PHASE_TO_EXIT else asm_joint_dist
+                crowd_others = max(0, next_occ[nxt] - 1)
+                local_crowd = sum(next_occ.get(nb, 0) for nb in world.edges[nxt]) * 0.5
+
+                step_r, terms = evaluate_transition(
+                    cur=ag.pos,
+                    nxt=nxt,
+                    prev=ag.prev_pos,
+                    t_next=t_next,
+                    phase=ag.phase,
+                    reached_exit_now=reached_exit_now,
+                    reached_assembly_now=reached_asm_now,
+                    world=world,
+                    hazard=hazard,
+                    potential_field=pfield,
+                    cfg=cfg,
+                    crowd_at_nxt=crowd_others,
+                    local_crowd_at_nxt=local_crowd,
+                )
+
+                h_val = hazard.get_heat(nxt, t_next)
+                s_val = hazard.get_smoke(nxt, t_next)
+                ag.peak_heat = max(ag.peak_heat, h_val)
+                ag.peak_smoke = max(ag.peak_smoke, s_val)
+                ag.cum_heat += h_val
+                ag.cum_smoke += s_val
+
+                if hazard.is_lethal(nxt, t_next):
+                    ag.fed = 1.0
+                    ag.phase = PHASE_INCAPACITATED
+                else:
+                    ag.fed = min(1.0, ag.fed + compute_fed_increment(h_val, s_val, cfg))
+                    if ag.fed >= 1.0:
+                        ag.phase = PHASE_INCAPACITATED
+                        step_r += cfg.lethal_penalty
+                        terms["lethal"] = cfg.lethal_penalty
+                    elif reached_asm_now:
+                        ag.phase = PHASE_SAFE
+                    elif reached_exit_now:
+                        ag.phase = PHASE_TO_ASSEMBLY
+                        ag.plan = []
+
+                ag.total_reward += step_r
+                for k, v in terms.items():
+                    ag.reward_breakdown[k] = ag.reward_breakdown.get(k, 0.0) + v
+
+                ag.prev_pos, ag.pos = ag.pos, nxt
+                obs = build_observation(
+                    ag.agent_id,
+                    ag.pos,
+                    ag.prev_pos,
+                    t_next,
+                    ag.phase,
+                    ag.fed,
+                    world,
+                    hazard,
+                    exit_dist,
+                    asm_joint_dist,
+                    len(active_exits),
+                    crowd_others,
+                    local_crowd,
+                )
+                ag.history.append({
+                    "t": t_next,
+                    "pos": list(ag.pos),
+                    "floor": world.floors[ag.pos],
+                    "phase": ag.phase,
+                    "hp": round(max(0.0, (1.0 - ag.fed) * 100.0), 1),
+                    "obs": obs.to_summary_dict(),
+                })
+
+            n_safe = sum(1 for a in agents if a.phase == PHASE_SAFE)
+            n_out = sum(1 for a in agents if a.phase in (PHASE_TO_ASSEMBLY, PHASE_SAFE))
+            n_incap = sum(1 for a in agents if a.phase == PHASE_INCAPACITATED)
+            tick_metrics.append({
+                "t": t_next,
+                "indoor": len(agents) - n_out - n_incap,
+                "outdoor_enroute": n_out - n_safe,
+                "safe_at_assembly": n_safe,
+                "incapacitated": n_incap,
+                "active_fire_cells": len(hazard.fire[hazard.clamp_t(t_next)]),
+                "active_smoke_cells": len(hazard.smoke[hazard.clamp_t(t_next)]),
+            })
+
+    total_wall_ms = (time.perf_counter() - t_wall_start) * 1000.0
+
+    # Aggregate statistics (global + per-algorithm breakdown)
+    n_agents = max(1, len(agents))
+    safe_agents = [a for a in agents if a.phase == PHASE_SAFE]
+    out_agents = [a for a in agents if a.exit_tick is not None and a.phase != PHASE_INCAPACITATED]
+    incap_agents = [a for a in agents if a.phase == PHASE_INCAPACITATED]
+
+    exit_usage = Counter()
+    for a in agents:
+        if a.exit_used is not None:
+            nearest_e = min(exits, key=lambda e: abs(e[0] - a.exit_used[0]) + abs(e[2] - a.exit_used[2]))
+            exit_usage[f"{nearest_e[0]},{nearest_e[1]},{nearest_e[2]}"] += 1
+
+    used_tot = sum(exit_usage.values())
+    exit_entropy = 0.0
+    if used_tot > 0:
+        for cnt in exit_usage.values():
+            p = cnt / used_tot
+            exit_entropy -= p * math.log2(p)
+
+    asm_ticks = sorted(a.assembly_tick for a in safe_agents if a.assembly_tick is not None)
+    exit_ticks = sorted(a.exit_tick for a in out_agents if a.exit_tick is not None)
+
+    by_algo: Dict[str, dict] = {}
+    algo_groups: Dict[str, List[AgentState]] = defaultdict(list)
+    for a in agents:
+        algo_groups[a.algorithm].append(a)
+    for algo_id, grp in algo_groups.items():
+        g_safe = [x for x in grp if x.phase == PHASE_SAFE]
+        g_incap = [x for x in grp if x.phase == PHASE_INCAPACITATED]
+        g_asm_t = [x.assembly_tick for x in g_safe if x.assembly_tick is not None]
+        by_algo[algo_id] = {
+            "count": len(grp),
+            "safe": len(g_safe),
+            "survival_rate": round((len(grp) - len(g_incap)) / len(grp), 4),
+            "mean_hp": round(sum(max(0.0, (1.0 - x.fed) * 100.0) for x in grp) / len(grp), 2),
+            "mean_reward": round(sum(x.total_reward for x in grp) / len(grp), 2),
+            "mean_cum_heat": round(sum(x.cum_heat for x in grp) / len(grp), 3),
+            "mean_cum_smoke": round(sum(x.cum_smoke for x in grp) / len(grp), 3),
+            "mean_asm_tick": round(sum(g_asm_t) / len(g_asm_t), 1) if g_asm_t else None,
+        }
+
+    summary = {
+        "algorithm": "mixed" if len(algo_groups) > 1 else (next(iter(algo_groups.keys())) if algo_groups else algorithm),
+        "num_agents": len(agents),
+        "max_workers": max_workers,
+        "total_ticks": final_tick,
+        "safe_at_assembly": len(safe_agents),
+        "evacuated_building": len(out_agents),
+        "incapacitated": len(incap_agents),
+        "survival_rate": round((len(agents) - len(incap_agents)) / n_agents, 4),
+        "assembly_completion_rate": round(len(safe_agents) / n_agents, 4),
+        "mean_exit_tick": round(sum(exit_ticks) / len(exit_ticks), 2) if exit_ticks else None,
+        "mean_assembly_tick": round(sum(asm_ticks) / len(asm_ticks), 2) if asm_ticks else None,
+        "p95_assembly_tick": asm_ticks[min(len(asm_ticks) - 1, int(0.95 * len(asm_ticks)))] if asm_ticks else None,
+        "mean_final_hp": round(sum(max(0.0, (1.0 - a.fed) * 100.0) for a in agents) / n_agents, 2),
+        "mean_reward": round(sum(a.total_reward for a in agents) / n_agents, 2),
+        "mean_cum_heat": round(sum(a.cum_heat for a in agents) / n_agents, 3),
+        "mean_cum_smoke": round(sum(a.cum_smoke for a in agents) / n_agents, 3),
+        "congestion_yield_events": congestion_events,
+        "peak_cell_occupancy": peak_cell_congestion,
+        "exit_usage": dict(exit_usage),
+        "exit_balance_entropy": round(exit_entropy, 3),
+        "parallel_plan_calls": total_parallel_plan_calls,
+        "parallel_planning_wall_ms": round(total_parallel_wall_ms, 1),
+        "thread_cpu_sum_ms": round(total_thread_cpu_ms, 1),
+        "concurrency_speedup": round(total_thread_cpu_ms / max(1.0, total_parallel_wall_ms), 2),
+        "total_sim_wall_ms": round(total_wall_ms, 1),
+        "by_algorithm": by_algo,
+    }
+
+    agents_out = []
+    for a in agents:
+        agents_out.append({
+            "id": a.agent_id,
+            "algorithm": a.algorithm,
+            "color": a.color,
+            "start": list(a.start),
+            "start_floor": a.start_floor,
+            "assembly_slot": list(a.assembly_slot),
+            "final_phase": a.phase,
+            "exit_tick": a.exit_tick,
+            "assembly_tick": a.assembly_tick,
+            "exit_used": list(a.exit_used) if a.exit_used else None,
+            "final_hp": round(max(0.0, (1.0 - a.fed) * 100.0), 1),
+            "total_reward": round(a.total_reward, 2),
+            "reward_breakdown": {k: round(v, 2) for k, v in a.reward_breakdown.items()},
+            "peak_heat": round(a.peak_heat, 3),
+            "peak_smoke": round(a.peak_smoke, 3),
+            "replan_count": a.replan_count,
+            "history": a.history,
+        })
+
+    return {
+        "summary": summary,
+        "tick_metrics": tick_metrics,
+        "agents": agents_out,
+    }

@@ -1,0 +1,20 @@
+# Python virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Generated runtime artifacts (rebuilt automatically from assets/a1)
+artifacts/
+exports/
+
+# Minecraft runtime locks & third-party mod caches inside source map
+**/session.lock
+**/DistantHorizons.sqlite*
+
+# OS / Editor clutter
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

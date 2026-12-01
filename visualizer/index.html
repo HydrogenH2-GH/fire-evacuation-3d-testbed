@@ -1,0 +1,1678 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Minecraft 教学楼 3D 火灾疏散仿真控制台</title>
+<style>
+  :root {
+    --bg: #090e1a;
+    --panel: #111827;
+    --panel2: #1e293b;
+    --border: #263348;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --purple: #a855f7;
+    --pink: #ec4899;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    height: 52px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    padding: 0 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; white-space: nowrap; }
+  .badge {
+    font-size: 11px; padding: 2px 7px; border-radius: 999px;
+    background: rgba(56,189,248,0.15); color: var(--accent); border: 1px solid rgba(56,189,248,0.35);
+  }
+  .toolbar { display: flex; align-items: center; gap: 7px; flex-wrap: nowrap; overflow-x: auto; }
+  .seg {
+    display: inline-flex; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 2px; gap: 2px; flex-shrink: 0;
+  }
+  .seg button, .btn {
+    border: none; background: transparent; color: var(--muted);
+    padding: 5px 9px; border-radius: 6px; font-size: 12px; cursor: pointer;
+    transition: all 0.15s; font-weight: 500; white-space: nowrap;
+  }
+  .seg button.active { background: var(--accent); color: #06131f; font-weight: 700; }
+  .seg button:hover:not(.active), .btn:hover { color: var(--text); background: var(--panel2); }
+  .btn { background: var(--panel2); color: var(--text); border: 1px solid var(--border); }
+  .btn.primary { background: var(--accent); color: #06131f; border-color: var(--accent); font-weight: 700; }
+  .btn.success { background: #16a34a; color: #fff; border-color: #22c55e; font-weight: 700; }
+  .btn.danger { background: rgba(239,68,68,0.18); color: #fca5a5; border-color: rgba(239,68,68,0.45); }
+  .btn.warn { background: rgba(245,158,11,0.18); color: #fde68a; border-color: rgba(245,158,11,0.45); }
+  .btn.sm { padding: 3px 7px; font-size: 11px; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+
+  .main { flex: 1; display: flex; min-height: 0; }
+
+  /* Left Studio Config Sidebar */
+  .left-panel {
+    width: 335px;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    min-height: 0;
+  }
+  .left-scroll {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .left-footer {
+    padding: 10px;
+    border-top: 1px solid var(--border);
+    background: #0d1424;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  /* Center Viewport */
+  .viewport-wrap {
+    flex: 1;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: radial-gradient(circle at 50% 45%, #122038 0%, #070b15 100%);
+  }
+  #stage { flex: 1; width: 100%; height: 100%; display: block; cursor: grab; }
+  #stage.placing { cursor: crosshair !important; }
+  #stage:active:not(.placing) { cursor: grabbing; }
+
+  .hud-top {
+    position: absolute; top: 10px; left: 10px; right: 10px;
+    display: flex; justify-content: space-between; align-items: flex-start;
+    pointer-events: none; gap: 8px;
+  }
+  .hud-pill {
+    pointer-events: auto;
+    background: rgba(15, 23, 42, 0.86);
+    backdrop-filter: blur(8px);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 6px 10px;
+    font-size: 11px;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  }
+  .placing-banner {
+    position: absolute; top: 52px; left: 50%; transform: translateX(-50%);
+    background: rgba(245, 158, 11, 0.94); color: #090e1a;
+    padding: 6px 14px; border-radius: 999px; font-size: 12px; font-weight: 700;
+    display: none; align-items: center; gap: 10px; z-index: 10;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.45);
+  }
+  .legend-item { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+  .sq { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+
+  .layer-bar {
+    position: absolute; bottom: 68px; left: 10px;
+    background: rgba(15, 23, 42, 0.86); backdrop-filter: blur(8px);
+    border: 1px solid var(--border); border-radius: 9px; padding: 5px 10px;
+    display: flex; align-items: center; gap: 10px; font-size: 11px;
+  }
+  .layer-bar label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; color: var(--muted); }
+  .layer-bar input { accent-color: var(--accent); }
+
+  .playback {
+    height: 54px;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+    padding: 0 12px;
+    display: flex; align-items: center; gap: 10px;
+    flex-shrink: 0;
+  }
+  .playback input[type=range] { flex: 1; accent-color: var(--accent); cursor: pointer; }
+  .tick-label { font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 700; min-width: 96px; color: var(--accent); }
+
+  /* Right Telemetry Panel */
+  aside.right-panel {
+    width: 340px;
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    overflow-y: auto;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex-shrink: 0;
+  }
+
+  .card {
+    background: rgba(30, 41, 59, 0.52);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 9px 10px;
+  }
+  .card h3 {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px;
+    color: var(--muted); margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;
+  }
+
+  .form-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; font-size: 12px; }
+  .form-row label { color: var(--muted); font-size: 11px; white-space: nowrap; }
+  input[type=number], input[type=text], select {
+    background: #0b1220; border: 1px solid var(--border); color: var(--text);
+    border-radius: 6px; padding: 4px 6px; font-size: 11px; outline: none;
+  }
+  input[type=number]:focus, input[type=text]:focus, select:focus { border-color: var(--accent); }
+  .slider-row { display: flex; align-items: center; gap: 6px; width: 100%; }
+  .slider-row input[type=range] { flex: 1; accent-color: var(--accent); }
+  .slider-val { min-width: 42px; text-align: right; font-variant-numeric: tabular-nums; font-size: 11px; color: var(--accent); font-weight: 700; }
+
+  .item-list { display: flex; flex-direction: column; gap: 5px; max-height: 205px; overflow-y: auto; padding-right: 2px; }
+  .item-row {
+    background: rgba(11, 18, 32, 0.85);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    padding: 5px 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+  }
+  .item-row.selected { border-color: var(--accent); background: rgba(56,189,248,0.1); }
+  .item-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+  .coords { display: flex; align-items: center; gap: 3px; }
+  .coords input { width: 42px; padding: 2px 4px; text-align: center; }
+
+  .kpi-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }
+  .kpi { background: rgba(11, 18, 32, 0.78); border: 1px solid var(--border); border-radius: 7px; padding: 6px 8px; }
+  .kpi .k { font-size: 10px; color: var(--muted); }
+  .kpi .v { font-size: 16px; font-weight: 700; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .kpi .sub { font-size: 10px; color: var(--muted); margin-top: 1px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th, td { text-align: left; padding: 4px 5px; border-bottom: 1px solid rgba(51,65,85,0.5); font-variant-numeric: tabular-nums; }
+  th { color: var(--muted); font-weight: 600; font-size: 10px; }
+  .good { color: var(--green); font-weight: 700; }
+  .warn { color: var(--amber); font-weight: 700; }
+  .bad { color: var(--red); font-weight: 700; }
+
+  .obs-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 5px; font-size: 11px; }
+  .obs-cell { background: rgba(11,18,32,0.8); border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; }
+  .obs-cell .ok { color: var(--muted); font-size: 10px; }
+  .obs-cell .ov { font-weight: 700; font-size: 11px; margin-top: 1px; font-variant-numeric: tabular-nums; }
+
+  .rbar-row { display: flex; align-items: center; gap: 6px; font-size: 10px; margin-bottom: 3px; }
+  .rbar-name { width: 64px; color: var(--muted); }
+  .rbar-track { flex: 1; height: 7px; background: #0b1220; border-radius: 4px; overflow: hidden; }
+  .rbar-fill { height: 100%; border-radius: 4px; }
+  .rbar-val { width: 48px; text-align: right; font-variant-numeric: tabular-nums; }
+
+  #chartCanvas { width: 100%; height: 105px; display: block; border-radius: 6px; }
+
+  /* Video Export Modal */
+  .modal-bg {
+    position: fixed; inset: 0; background: rgba(2, 6, 23, 0.78); backdrop-filter: blur(4px);
+    display: none; align-items: center; justify-content: center; z-index: 100;
+  }
+  .modal {
+    width: 460px; max-width: 92vw; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 18px; box-shadow: 0 20px 50px rgba(0,0,0,0.65);
+  }
+  .modal h2 { font-size: 15px; margin-bottom: 8px; }
+  .modal p { font-size: 12px; color: var(--muted); margin-bottom: 12px; line-height: 1.5; }
+  .progress-bar { height: 10px; background: #0b1220; border-radius: 999px; overflow: hidden; margin: 10px 0; border: 1px solid var(--border); }
+  .progress-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #22c55e, #38bdf8); transition: width 0.1s; }
+
+  .status-msg { font-size: 11px; color: var(--muted); min-height: 16px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>🔥 Minecraft 教学楼 3D 火灾疏散仿真控制台</span>
+    <span class="badge" id="serverBadge">实时后端已连接</span>
+  </div>
+  <div class="toolbar">
+    <div class="seg" id="renderStyleSeg">
+      <button data-style="mc3d" class="active">🧱 我的世界 3D 观测</button>
+      <button data-style="xray3d">🌐 工程透视 3D</button>
+      <button data-style="floor2d">🗺️ 分层平面图</button>
+    </div>
+    <div class="seg" id="floorSeg" style="display:none;">
+      <button data-floor="all" class="active">全层</button>
+      <button data-floor="0">室外</button>
+      <button data-floor="1">1F</button>
+      <button data-floor="2">2F</button>
+      <button data-floor="3">3F</button>
+      <button data-floor="4">4F</button>
+    </div>
+    <button class="btn" id="resetCamBtn">重置视角</button>
+    <button class="btn warn" id="openVideoBtn">🎬 导出 3D 观测视频</button>
+  </div>
+</header>
+
+<div class="main">
+  <!-- LEFT: Interactive Parameter Studio -->
+  <section class="left-panel">
+    <div class="left-scroll">
+      <!-- Fire Sources & Propagation Speed -->
+      <div class="card">
+        <h3>
+          <span>🔥 火源与传播速度配置</span>
+          <button class="btn sm danger" id="placeFireBtn">+ 地图点选着火点</button>
+        </h3>
+        <div class="form-row">
+          <label>火源传播速度</label>
+          <div class="slider-row">
+            <input type="range" id="fireSpeedRange" min="0.2" max="3.0" step="0.1" value="1.0" />
+            <span class="slider-val" id="fireSpeedVal">1.0x</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <label>烟雾排放强度</label>
+          <div class="slider-row">
+            <input type="range" id="smokeEmitRange" min="0.12" max="0.65" step="0.02" value="0.34" />
+            <span class="slider-val" id="smokeEmitVal">0.34</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <label>仿真最大步数</label>
+          <div class="slider-row">
+            <input type="range" id="maxTicksRange" min="80" max="260" step="10" value="210" />
+            <span class="slider-val" id="maxTicksVal">210</span>
+          </div>
+        </div>
+        <div class="form-row">
+          <label>点选目标楼层</label>
+          <select id="placeFloorSel" style="width:120px;">
+            <option value="1">1F (地面层)</option>
+            <option value="2">2F (二层)</option>
+            <option value="3">3F (三层)</option>
+            <option value="4">4F (四层)</option>
+          </select>
+        </div>
+        <div class="item-list" id="fireList" style="max-height:150px;"></div>
+      </div>
+
+      <!-- Agents: Count, Positions, Per-Agent Algorithms -->
+      <div class="card">
+        <h3>
+          <span>🤖 个体数量 / 位置 / 接入算法</span>
+          <button class="btn sm primary" id="placeAgentBtn">+ 点选添加个体</button>
+        </h3>
+        <div class="form-row">
+          <label>个体数量</label>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <input type="number" id="agentCountInput" min="1" max="60" value="30" style="width:56px;" />
+            <input type="number" id="seedInput" min="1" max="9999" value="42" title="随机种子" style="width:54px;" />
+            <button class="btn sm" id="resampleBtn">随机布点</button>
+          </div>
+        </div>
+        <div class="form-row">
+          <label>全局算法</label>
+          <div style="display:flex;gap:4px;flex:1;justify-content:flex-end;">
+            <select id="globalAlgoSel" style="flex:1;max-width:155px;"></select>
+            <button class="btn sm" id="applyAllAlgoBtn">应用全员</button>
+          </div>
+        </div>
+        <div class="form-row">
+          <label>快速预设</label>
+          <div style="display:flex;gap:4px;">
+            <button class="btn sm" id="presetSoloBtn">单人测试(1人)</button>
+            <button class="btn sm" id="presetMixBtn">轮询分配已接入算法</button>
+          </div>
+        </div>
+        <div style="font-size:10px;color:var(--muted);margin-bottom:5px;">
+          提示：可为每个个体单独选算法、改坐标，或点「📍」后直接在地图点击定位。其他算法接入方法详见根目录 <code>ALGORITHM_GUIDE.md</code>。
+        </div>
+        <div class="item-list" id="agentConfigList" style="max-height:260px;"></div>
+      </div>
+    </div>
+
+    <div class="left-footer">
+      <button class="btn success" id="runSimBtn" style="width:100%;padding:9px;font-size:13px;">
+        🚀 运行仿真并生成 3D 回放
+      </button>
+      <div class="status-msg" id="simStatus">就绪 — 修改任意参数后点击运行即可实时重算</div>
+    </div>
+  </section>
+
+  <!-- CENTER: 3D / Minecraft Voxel / 2D Stage -->
+  <section class="viewport-wrap">
+    <canvas id="stage"></canvas>
+    <div class="placing-banner" id="placingBanner">
+      <span id="placingText">点击地图放置位置...</span>
+      <button class="btn sm" id="cancelPlaceBtn" style="background:#090e1a;color:#fff;">取消 (ESC)</button>
+    </div>
+    <div class="hud-top">
+      <div class="hud-pill">
+        <span class="legend-item"><i class="sq" style="background:#ef4444"></i>着火/火焰</span>
+        <span class="legend-item"><i class="dot" style="background:#94a3b8"></i>烟雾</span>
+        <span class="legend-item"><i class="sq" style="background:#22c55e"></i>出口</span>
+        <span class="legend-item"><i class="dot" style="background:#38bdf8"></i>集合点</span>
+        <span class="legend-item" style="color:#cbd5e1;" id="camHint">左键拖拽旋转 · 滚轮缩放 · Shift+拖拽平移</span>
+      </div>
+    </div>
+    <div class="layer-bar">
+      <label><input type="checkbox" id="chkFire" checked /> 火焰</label>
+      <label><input type="checkbox" id="chkSmoke" checked /> 烟雾</label>
+      <label><input type="checkbox" id="chkTrails" checked /> 轨迹</label>
+      <label><input type="checkbox" id="chkWalls" checked /> 墙体</label>
+      <label><input type="checkbox" id="chkLabels" checked /> 标注</label>
+      <label><input type="checkbox" id="chkOrbit" /> 自动环绕视角</label>
+    </div>
+    <div class="playback">
+      <button class="btn primary" id="playBtn">⏸ 暂停</button>
+      <button class="btn" id="stepBackBtn">◀</button>
+      <button class="btn" id="stepFwdBtn">▶</button>
+      <button class="btn" id="restartBtn">⏮</button>
+      <input type="range" id="scrubber" min="0" max="100" value="0" />
+      <span class="tick-label" id="tickLabel">Tick 0 / 0</span>
+      <div class="seg" id="speedSeg">
+        <button data-speed="0.5">0.5x</button>
+        <button data-speed="1" class="active">1x</button>
+        <button data-speed="2">2x</button>
+        <button data-speed="4">4x</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- RIGHT: Live Telemetry, Per-Algorithm Breakdown, Robot Inspector -->
+  <aside class="right-panel">
+    <div class="card">
+      <h3>实时疏散态势 <span id="runTag" style="color:var(--accent)"></span></h3>
+      <div class="kpi-grid" id="kpiGrid"></div>
+    </div>
+
+    <div class="card">
+      <h3>疏散进程曲线 (Tick)</h3>
+      <canvas id="chartCanvas"></canvas>
+    </div>
+
+    <div class="card">
+      <h3>各接入算法实测对比</h3>
+      <div id="algoCompareTable"></div>
+    </div>
+
+    <div class="card">
+      <h3>选中个体实时观测 &amp; 奖励拆解 <span id="selAgentLabel" style="color:var(--accent)"></span></h3>
+      <div class="obs-grid" id="obsGrid"></div>
+      <div style="margin-top:8px;" id="rewardBars"></div>
+    </div>
+  </aside>
+</div>
+
+<!-- 3D Observation Video Export Modal -->
+<div class="modal-bg" id="videoModal">
+  <div class="modal">
+    <h2>🎬 导出我的世界 3D 观测视频 (.webm)</h2>
+    <p>基于当前最新仿真结果，使用我的世界方块 3D 观测引擎逐帧渲染高清视频并自动下载到本地（含时间轴、火烟动态、逃生人数 HUD，无需安装 FFmpeg）。</p>
+    <div class="form-row">
+      <label>观测机位模式</label>
+      <select id="vidCamMode" style="width:240px;">
+        <option value="orbit">MC 旁观者高空环绕巡航视角 (推荐)</option>
+        <option value="fixed">固定当前 3D 俯瞰机位</option>
+        <option value="follow">第一/第三人称跟随当前选中机器人</option>
+      </select>
+    </div>
+    <div class="form-row">
+      <label>视频分辨率</label>
+      <select id="vidRes" style="width:240px;">
+        <option value="1280x720">1280 × 720 (HD 720p · 快速)</option>
+        <option value="1920x1080">1920 × 1080 (Full HD 1080p)</option>
+      </select>
+    </div>
+    <div class="form-row">
+      <label>回放倍速 (Ticks/秒)</label>
+      <select id="vidTps" style="width:240px;">
+        <option value="8">8 Tick/s (清晰细致)</option>
+        <option value="12" selected>12 Tick/s (标准流畅)</option>
+        <option value="18">18 Tick/s (快速概览)</option>
+      </select>
+    </div>
+    <div class="progress-bar"><div class="progress-fill" id="vidProgFill"></div></div>
+    <div class="status-msg" id="vidStatus">准备就绪。点击下方按钮开始录制并导出。</div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px;">
+      <button class="btn" id="closeVideoBtn">关闭</button>
+      <button class="btn success" id="startVideoBtn">⏺ 开始录制并导出视频</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const FLOOR_COLORS = { 0: '#38bdf8', 1: '#22c55e', 2: '#f59e0b', 3: '#a855f7', 4: '#ec4899' };
+const ALGO_COLOR_MAP = {};
+
+let META = null;
+let BUNDLE = null;
+
+// Editable configuration state (left panel)
+let configState = {
+  fireSpeedMultiplier: 1.0,
+  smokeEmission: 0.34,
+  totalTicks: 210,
+  fireSources: [],
+  agents: []
+};
+
+// Viewer & playback state
+let state = {
+  renderStyle: 'mc3d',   // 'mc3d' | 'xray3d' | 'floor2d'
+  floorFilter: 'all',
+  runKey: 'custom',      // 'custom' | 'shortestPath'
+  tick: 0,
+  maxTick: 100,
+  playing: true,
+  speed: 1,
+  selectedAgentId: null,
+  // 3D camera
+  yaw: -0.62,
+  pitch: 0.58,
+  zoom: 8.8,
+  panX: 0,
+  panY: 0,
+  // 2D camera
+  zoom2d: 8.4,
+  pan2dX: 0,
+  pan2dY: 0,
+  layers: { fire: true, smoke: true, trails: true, walls: true, labels: true, orbit: false },
+  // Click-to-place mode: null | {type:'add_fire'} | {type:'move_fire', idx} | {type:'add_agent'} | {type:'move_agent', idx}
+  placingMode: null
+};
+
+const canvas = document.getElementById('stage');
+const ctx = canvas.getContext('2d');
+const chartCanvas = document.getElementById('chartCanvas');
+const cctx = chartCanvas.getContext('2d');
+let screenRobots = [];
+let isRecordingVideo = false;
+
+async function init() {
+  try {
+    const [metaResp, bundleResp] = await Promise.all([
+      fetch('/api/meta'),
+      fetch('../artifacts/simulation_bundle.json').catch(() => null)
+    ]);
+    if (!metaResp.ok) throw new Error('后端 /api/meta 未启动');
+    META = await metaResp.json();
+    META.algorithms.forEach(a => { ALGO_COLOR_MAP[a.id] = a.color || '#38bdf8'; });
+
+    // Populate algorithm dropdown
+    const globalSel = document.getElementById('globalAlgoSel');
+    globalSel.innerHTML = META.algorithms.map(a =>
+      `<option value="${a.id}" title="${a.description}">${a.name}</option>`
+    ).join('');
+
+    // Initialize editable config from default scenario
+    configState.fireSources = JSON.parse(JSON.stringify(META.defaultScenario.fireSources));
+    configState.agents = JSON.parse(JSON.stringify(META.defaultAgents));
+    configState.totalTicks = META.defaultScenario.hazard?.totalTicks || 210;
+    configState.smokeEmission = META.defaultScenario.hazard?.smokeEmission || 0.34;
+    document.getElementById('agentCountInput').value = configState.agents.length;
+    document.getElementById('maxTicksRange').value = configState.totalTicks;
+    document.getElementById('maxTicksVal').textContent = configState.totalTicks;
+    document.getElementById('smokeEmitRange').value = configState.smokeEmission;
+    document.getElementById('smokeEmitVal').textContent = configState.smokeEmission.toFixed(2);
+
+    if (bundleResp && bundleResp.ok) {
+      BUNDLE = await bundleResp.json();
+      if (!BUNDLE.crowd.custom) BUNDLE.crowd.custom = BUNDLE.crowd.rewardDriven;
+    } else {
+      await runSimulationFromUI();
+    }
+  } catch (err) {
+    document.getElementById('serverBadge').textContent = '连接失败';
+    document.getElementById('simStatus').textContent = '请通过 run_viewer.py 启动后端服务: ' + err.message;
+    return;
+  }
+
+  renderFireList();
+  renderAgentConfigList();
+  syncMaxTick();
+  selectDefaultAgent();
+  bindUI();
+  resize();
+  window.addEventListener('resize', resize);
+  renderAlgoCompareTable();
+  requestAnimationFrame(loop);
+}
+
+function getCurrentCrowd() {
+  if (!BUNDLE) return null;
+  return BUNDLE.crowd[state.runKey] || BUNDLE.crowd.custom || BUNDLE.crowd.rewardDriven;
+}
+
+function syncMaxTick() {
+  const cr = getCurrentCrowd();
+  if (!cr) return;
+  state.maxTick = Math.max(1, cr.summary.total_ticks);
+  const sc = document.getElementById('scrubber');
+  sc.max = state.maxTick;
+  if (state.tick > state.maxTick) state.tick = 0;
+  sc.value = Math.floor(state.tick);
+}
+
+function selectDefaultAgent() {
+  const cr = getCurrentCrowd();
+  if (cr && cr.agents.length > 0) {
+    if (!cr.agents.some(a => a.id === state.selectedAgentId)) {
+      state.selectedAgentId = cr.agents[0].id;
+    }
+  }
+}
+
+function resize() {
+  const wrap = canvas.parentElement;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = wrap.clientWidth * dpr;
+  canvas.height = (wrap.clientHeight - 54) * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const cw = chartCanvas.parentElement.clientWidth - 20;
+  chartCanvas.width = cw * dpr;
+  chartCanvas.height = 105 * dpr;
+  cctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+// =========================================================================
+// Left Panel Editors: Fire Sources & Agents
+// =========================================================================
+function renderFireList() {
+  const wrap = document.getElementById('fireList');
+  wrap.innerHTML = configState.fireSources.map((f, idx) => `
+    <div class="item-row">
+      <div class="item-top">
+        <input type="text" value="${f.name}" data-fidx="${idx}" data-field="name" style="width:128px;font-weight:600;" />
+        <div style="display:flex;gap:3px;">
+          <button class="btn sm" title="在地图上点选移动此着火点" data-move-fire="${idx}">📍</button>
+          <button class="btn sm danger" title="删除着火点" data-del-fire="${idx}">✕</button>
+        </div>
+      </div>
+      <div class="item-top">
+        <div class="coords">
+          <span>XYZ</span>
+          <input type="number" value="${f.position[0]}" data-fidx="${idx}" data-axis="0" />
+          <input type="number" value="${f.position[1]}" data-fidx="${idx}" data-axis="1" />
+          <input type="number" value="${f.position[2]}" data-fidx="${idx}" data-axis="2" />
+        </div>
+        <div style="display:flex;align-items:center;gap:3px;">
+          <span style="color:var(--muted)">t0</span>
+          <input type="number" min="0" max="150" value="${f.startTick ?? 0}" data-fidx="${idx}" data-field="startTick" style="width:40px;padding:2px 3px;" />
+        </div>
+      </div>
+    </div>
+  `).join('');
+
+  wrap.querySelectorAll('input[data-fidx]').forEach(inp => {
+    inp.onchange = () => {
+      const idx = Number(inp.dataset.fidx);
+      if (inp.dataset.axis !== undefined) {
+        configState.fireSources[idx].position[Number(inp.dataset.axis)] = Number(inp.value);
+      } else if (inp.dataset.field === 'startTick') {
+        configState.fireSources[idx].startTick = Math.max(0, Number(inp.value));
+      } else {
+        configState.fireSources[idx].name = inp.value;
+      }
+    };
+  });
+  wrap.querySelectorAll('button[data-del-fire]').forEach(btn => {
+    btn.onclick = () => {
+      if (configState.fireSources.length <= 1) return alert('至少保留 1 个着火点');
+      configState.fireSources.splice(Number(btn.dataset.delFire), 1);
+      renderFireList();
+    };
+  });
+  wrap.querySelectorAll('button[data-move-fire]').forEach(btn => {
+    btn.onclick = () => enterPlacingMode({ type: 'move_fire', idx: Number(btn.dataset.moveFire) });
+  });
+}
+
+function renderAgentConfigList() {
+  const wrap = document.getElementById('agentConfigList');
+  const algoOpts = (cur) => META.algorithms.map(a =>
+    `<option value="${a.id}" ${a.id === cur ? 'selected' : ''}>${a.name}</option>`
+  ).join('');
+
+  wrap.innerHTML = configState.agents.map((a, idx) => {
+    const isSel = a.id === state.selectedAgentId;
+    const dotCol = ALGO_COLOR_MAP[a.algorithm] || FLOOR_COLORS[a.floor] || '#38bdf8';
+    return `
+    <div class="item-row ${isSel ? 'selected' : ''}" data-select-agent="${a.id}">
+      <div class="item-top">
+        <span style="display:inline-flex;align-items:center;gap:5px;font-weight:700;">
+          <i class="dot" style="background:${dotCol}"></i>${a.id}
+          <span style="color:var(--muted);font-weight:400;">(${a.floor ?? '?'}F)</span>
+        </span>
+        <div style="display:flex;gap:3px;">
+          <button class="btn sm" title="在地图上点选修改位置" data-move-agent="${idx}">📍</button>
+          <button class="btn sm danger" title="移除个体" data-del-agent="${idx}">✕</button>
+        </div>
+      </div>
+      <div class="item-top" style="gap:4px;">
+        <div class="coords">
+          <input type="number" value="${a.start[0]}" data-aidx="${idx}" data-axis="0" />
+          <input type="number" value="${a.start[1]}" data-aidx="${idx}" data-axis="1" />
+          <input type="number" value="${a.start[2]}" data-aidx="${idx}" data-axis="2" />
+        </div>
+        <select data-aidx="${idx}" data-field="algorithm" style="flex:1;min-width:110px;">${algoOpts(a.algorithm)}</select>
+      </div>
+    </div>`;
+  }).join('');
+
+  wrap.querySelectorAll('.item-row').forEach(row => {
+    row.onclick = (e) => {
+      if (['INPUT', 'SELECT', 'BUTTON'].includes(e.target.tagName)) return;
+      state.selectedAgentId = row.dataset.selectAgent;
+      renderAgentConfigList();
+      renderSelectedInspector(Math.floor(state.tick));
+    };
+  });
+  wrap.querySelectorAll('input[data-aidx]').forEach(inp => {
+    inp.onchange = () => {
+      const idx = Number(inp.dataset.aidx);
+      configState.agents[idx].start[Number(inp.dataset.axis)] = Number(inp.value);
+    };
+  });
+  wrap.querySelectorAll('select[data-aidx]').forEach(sel => {
+    sel.onchange = () => {
+      const idx = Number(sel.dataset.aidx);
+      configState.agents[idx].algorithm = sel.value;
+      renderAgentConfigList();
+    };
+  });
+  wrap.querySelectorAll('button[data-del-agent]').forEach(btn => {
+    btn.onclick = () => {
+      if (configState.agents.length <= 1) return alert('至少保留 1 个机器人');
+      configState.agents.splice(Number(btn.dataset.delAgent), 1);
+      document.getElementById('agentCountInput').value = configState.agents.length;
+      renderAgentConfigList();
+    };
+  });
+  wrap.querySelectorAll('button[data-move-agent]').forEach(btn => {
+    btn.onclick = () => enterPlacingMode({ type: 'move_agent', idx: Number(btn.dataset.moveAgent) });
+  });
+}
+
+function enterPlacingMode(mode) {
+  state.placingMode = mode;
+  canvas.classList.add('placing');
+  const fl = document.getElementById('placeFloorSel').value;
+  // Auto-switch to 2D floor plan of the chosen floor for surgical placement accuracy
+  state.renderStyle = 'floor2d';
+  state.floorFilter = fl;
+  syncRenderStyleButtons();
+
+  const banner = document.getElementById('placingBanner');
+  const txt = document.getElementById('placingText');
+  if (mode.type === 'add_fire') txt.textContent = `🔥 请在 ${fl}F 平面图上点击要新增着火点的位置`;
+  else if (mode.type === 'move_fire') txt.textContent = `🔥 请在 ${fl}F 平面图上点击移动着火点 #${mode.idx + 1}`;
+  else if (mode.type === 'add_agent') txt.textContent = `🤖 请在 ${fl}F 平面图上点击要放置新机器人的位置`;
+  else if (mode.type === 'move_agent') txt.textContent = `🤖 请在 ${fl}F 平面图上点击移动 ${configState.agents[mode.idx].id}`;
+  banner.style.display = 'flex';
+}
+
+function exitPlacingMode() {
+  state.placingMode = null;
+  canvas.classList.remove('placing');
+  document.getElementById('placingBanner').style.display = 'none';
+}
+
+async function handleMapPlacementClick(mx, my) {
+  const W = canvas.clientWidth, H = canvas.clientHeight;
+  const cx = 43.5, cz = 35.5;
+  let worldX, worldZ;
+  if (state.renderStyle === 'floor2d') {
+    worldX = (mx - W * 0.5 - state.pan2dX) / state.zoom2d + cx;
+    worldZ = (my - H * 0.5 - state.pan2dY) / state.zoom2d + cz;
+  } else {
+    // Approximate inverse on target floor plane
+    const flY = { 0: 2, 1: 3, 2: 8, 3: 13, 4: 18 }[Number(document.getElementById('placeFloorSel').value)] || 3;
+    let bestD = Infinity, bx = 43, bz = 35;
+    for (let x = 0; x <= 87; x += 2) {
+      for (let z = 0; z <= 71; z += 2) {
+        const pr = projectPoint(x, flY, z, W, H, state);
+        const d = Math.hypot(pr.sx - mx, pr.sy - my);
+        if (d < bestD) { bestD = d; bx = x; bz = z; }
+      }
+    }
+    worldX = bx; worldZ = bz;
+  }
+
+  const targetFloor = Number(document.getElementById('placeFloorSel').value);
+  const resp = await fetch('/api/snap', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ x: worldX, z: worldZ, floor: targetFloor, requireIndoor: true })
+  });
+  const snapped = await resp.json();
+  const mode = state.placingMode;
+  if (mode.type === 'add_fire') {
+    configState.fireSources.push({
+      name: `CustomFire_${configState.fireSources.length + 1}`,
+      position: snapped.position,
+      startTick: 0,
+      intensity: 0.9
+    });
+    renderFireList();
+  } else if (mode.type === 'move_fire') {
+    configState.fireSources[mode.idx].position = snapped.position;
+    renderFireList();
+  } else if (mode.type === 'add_agent') {
+    const newId = `R${String(configState.agents.length + 1).padStart(2, '0')}`;
+    const algo = document.getElementById('globalAlgoSel').value;
+    configState.agents.push({ id: newId, start: snapped.position, floor: snapped.floor, algorithm: algo });
+    document.getElementById('agentCountInput').value = configState.agents.length;
+    renderAgentConfigList();
+  } else if (mode.type === 'move_agent') {
+    configState.agents[mode.idx].start = snapped.position;
+    configState.agents[mode.idx].floor = snapped.floor;
+    renderAgentConfigList();
+  }
+  document.getElementById('simStatus').textContent = `已吸附至有效室内方块 ${snapped.position.join(',')} (${snapped.floor}F)，点击「运行仿真」生效`;
+  exitPlacingMode();
+}
+
+// =========================================================================
+// Run Custom Simulation on Backend
+// =========================================================================
+async function runSimulationFromUI() {
+  const btn = document.getElementById('runSimBtn');
+  const status = document.getElementById('simStatus');
+  btn.disabled = true;
+  btn.textContent = '⏳ 正在并发计算 3D 疏散轨迹...';
+  status.textContent = '后端正在运行火烟蔓延与多线程并发寻路...';
+
+  try {
+    const payload = {
+      agents: configState.agents.map(a => ({ id: a.id, start: a.start, algorithm: a.algorithm })),
+      fireSources: configState.fireSources,
+      fireSpeedMultiplier: configState.fireSpeedMultiplier,
+      defaultAlgorithm: document.getElementById('globalAlgoSel').value,
+      hazard: {
+        totalTicks: configState.totalTicks,
+        smokeEmission: configState.smokeEmission
+      },
+      maxWorkers: 8,
+      replanInterval: 8
+    };
+    const resp = await fetch('/api/simulate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (!resp.ok || data.error) throw new Error(data.error || ('HTTP ' + resp.status));
+    BUNDLE = data;
+    // Sync snapped positions back to editor
+    configState.fireSources = JSON.parse(JSON.stringify(BUNDLE.scenario.fireSources));
+    configState.agents = BUNDLE.crowd.custom.agents.map(a => ({
+      id: a.id, start: a.start, floor: a.start_floor, algorithm: a.algorithm
+    }));
+    renderFireList();
+    renderAgentConfigList();
+
+    state.runKey = 'custom';
+    state.tick = 0;
+    state.playing = true;
+    document.getElementById('playBtn').textContent = '⏸ 暂停';
+    syncMaxTick();
+    selectDefaultAgent();
+    renderAlgoCompareTable();
+    renderKPIsAndChart();
+
+    const ms = BUNDLE.meta.serverComputeMs || 0;
+    status.textContent = `✅ 完成！后端耗时 ${(ms / 1000).toFixed(2)}s，已刷新 3D 回放 (${BUNDLE.crowd.custom.summary.total_ticks} 帧)`;
+  } catch (err) {
+    status.textContent = '❌ 仿真失败: ' + err.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '🚀 运行仿真并生成 3D 回放';
+  }
+}
+
+// =========================================================================
+// Projection & Rendering Engine (Shared by Live Stage & HD Video Exporter!)
+// =========================================================================
+function projectPoint(x, y, z, W, H, cam) {
+  const cx = cam.centerX ?? 43.5;
+  const cy = cam.centerY ?? 7.5;
+  const cz = cam.centerZ ?? 35.5;
+  if (cam.renderStyle === 'floor2d') {
+    const s = cam.zoom2d;
+    return {
+      sx: W * 0.5 + (x - cx) * s + (cam.pan2dX || 0),
+      sy: H * 0.5 + (z - cz) * s + (cam.pan2dY || 0),
+      depth: y
+    };
+  }
+  const dx = x - cx;
+  const dy = (y - cy) * 1.55;
+  const dz = z - cz;
+  const cyaw = Math.cos(cam.yaw), syaw = Math.sin(cam.yaw);
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  const rx = dx * cyaw - dz * syaw;
+  const rz = dx * syaw + dz * cyaw;
+  const ry = dy * cp - rz * sp;
+  const depth = dy * sp + rz * cp;
+  return {
+    sx: W * 0.5 + rx * cam.zoom + (cam.panX || 0),
+    sy: H * 0.53 - ry * cam.zoom + (cam.panY || 0),
+    depth
+  };
+}
+
+function getFloorOfY(y) {
+  if (y <= 5) return 1;
+  if (y <= 11) return 2;
+  if (y <= 16) return 3;
+  return 4;
+}
+
+function drawVoxelCube(targetCtx, sx, sy, s, topCol, sideCol, hScale = 0.85) {
+  const h = s * hScale;
+  // Side body
+  targetCtx.fillStyle = sideCol;
+  targetCtx.fillRect(sx - s * 0.5, sy - h * 0.35, s, h);
+  // Lit top face (Minecraft block feel)
+  targetCtx.fillStyle = topCol;
+  targetCtx.fillRect(sx - s * 0.5, sy - h * 0.85, s, s * 0.65);
+}
+
+function renderFrameToContext(targetCtx, W, H, tFloat, cam, opts = {}) {
+  const isMC = cam.renderStyle === 'mc3d';
+  const is2D = cam.renderStyle === 'floor2d';
+  const floorVisible = (f) => {
+    if (!is2D || cam.floorFilter === 'all') return true;
+    return String(f) === String(cam.floorFilter);
+  };
+
+  // Sky / backdrop
+  if (isMC) {
+    const bgGrad = targetCtx.createLinearGradient(0, 0, 0, H);
+    bgGrad.addColorStop(0, '#0c1930');
+    bgGrad.addColorStop(0.55, '#132744');
+    bgGrad.addColorStop(1, '#09111f');
+    targetCtx.fillStyle = bgGrad;
+    targetCtx.fillRect(0, 0, W, H);
+  } else {
+    targetCtx.clearRect(0, 0, W, H);
+  }
+
+  if (!BUNDLE) return [];
+  const geo = BUNDLE.geometry;
+  const crowd = opts.crowd || getCurrentCrowd();
+  const tInt = Math.min(crowd.summary.total_ticks, Math.max(0, Math.floor(tFloat)));
+  const cellSize = Math.max(2.6, (is2D ? cam.zoom2d : cam.zoom) * 0.94);
+
+  // 1. Outdoor grass & terrain blocks
+  if (floorVisible(0)) {
+    for (let i = 0; i < geo.outdoorGrass.length; i++) {
+      const p = geo.outdoorGrass[i];
+      const pr = projectPoint(p[0], p[1] - 0.25, p[2], W, H, cam);
+      if (isMC) {
+        drawVoxelCube(targetCtx, pr.sx, pr.sy, cellSize, '#3f8f47', '#29572f', 0.5);
+      } else {
+        targetCtx.fillStyle = 'rgba(22, 101, 52, 0.36)';
+        targetCtx.fillRect(pr.sx - cellSize * 0.5, pr.sy - cellSize * 0.5, cellSize, cellSize);
+      }
+    }
+  }
+
+  // 2. Floor slabs (bottom-up 0 -> 4)
+  const mcFloorPalette = {
+    '0': ['#475569', '#334155'],
+    '1': ['#cbd5e1', '#64748b'],
+    '2': ['#b8c4d4', '#52627a'],
+    '3': ['#a9b8ce', '#475569'],
+    '4': ['#9aa9c4', '#3d4c63']
+  };
+  const xrayFloorPalette = {
+    '0': 'rgba(30, 58, 95, 0.28)',
+    '1': 'rgba(51, 65, 85, 0.44)',
+    '2': 'rgba(71, 85, 105, 0.38)',
+    '3': 'rgba(91, 75, 138, 0.34)',
+    '4': 'rgba(120, 65, 110, 0.34)'
+  };
+
+  for (const fKey of ['0', '1', '2', '3', '4']) {
+    if (!floorVisible(fKey)) continue;
+    const pts = geo.floors[fKey];
+    if (isMC) {
+      const [topC, sideC] = mcFloorPalette[fKey];
+      targetCtx.globalAlpha = fKey === '0' ? 0.85 : 0.72;
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        const pr = projectPoint(p[0], p[1] - 0.2, p[2], W, H, cam);
+        targetCtx.fillStyle = sideC;
+        targetCtx.fillRect(pr.sx - cellSize * 0.5, pr.sy - cellSize * 0.2, cellSize, cellSize * 0.65);
+        targetCtx.fillStyle = topC;
+        targetCtx.fillRect(pr.sx - cellSize * 0.5, pr.sy - cellSize * 0.5, cellSize * 0.96, cellSize * 0.55);
+      }
+      targetCtx.globalAlpha = 1.0;
+    } else {
+      targetCtx.fillStyle = xrayFloorPalette[fKey];
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        const pr = projectPoint(p[0], p[1] - 0.15, p[2], W, H, cam);
+        targetCtx.fillRect(pr.sx - cellSize * 0.48, pr.sy - cellSize * 0.48, cellSize * 0.96, cellSize * 0.96);
+      }
+    }
+
+    // Interleave walls for this floor in MC 3D mode for convincing layered depth
+    if (cam.layers.walls && fKey !== '0') {
+      const wpts = geo.walls[fKey];
+      if (isMC) {
+        const wallTop = fKey === '1' ? '#d6d3d1' : (fKey === '2' ? '#b86b52' : '#cbd5e1');
+        const wallSide = fKey === '1' ? '#78716c' : (fKey === '2' ? '#7c3f2c' : '#64748b');
+        targetCtx.globalAlpha = 0.48;
+        for (let i = 0; i < wpts.length; i++) {
+          const p = wpts[i];
+          const pr = projectPoint(p[0], p[1], p[2], W, H, cam);
+          drawVoxelCube(targetCtx, pr.sx, pr.sy, cellSize * 0.92, wallTop, wallSide, 1.05);
+        }
+        targetCtx.globalAlpha = 1.0;
+      } else {
+        targetCtx.fillStyle = is2D ? 'rgba(203, 213, 225, 0.58)' : `rgba(148, 163, 184, ${0.14 + Number(fKey) * 0.03})`;
+        for (let i = 0; i < wpts.length; i++) {
+          const p = wpts[i];
+          const pr = projectPoint(p[0], p[1], p[2], W, H, cam);
+          targetCtx.fillRect(pr.sx - cellSize * 0.45, pr.sy - cellSize * 0.45, cellSize * 0.9, cellSize * 0.9);
+        }
+      }
+    }
+  }
+
+  // 3. Stairs
+  targetCtx.fillStyle = isMC ? 'rgba(217, 169, 82, 0.65)' : 'rgba(250, 204, 21, 0.34)';
+  for (const p of geo.stairs) {
+    if (!floorVisible(getFloorOfY(p[1]))) continue;
+    const pr = projectPoint(p[0], p[1], p[2], W, H, cam);
+    targetCtx.fillRect(pr.sx - cellSize * 0.4, pr.sy - cellSize * 0.4, cellSize * 0.8, cellSize * 0.8);
+  }
+
+  // 4. Assembly Zones & Exits (with Minecraft Beacon beams in mc3d!)
+  for (const asm of BUNDLE.scenario.assemblyPoints) {
+    if (!floorVisible(0)) continue;
+    const [x, y, z] = asm.position;
+    const pr = projectPoint(x, y, z, W, H, cam);
+    targetCtx.save();
+    targetCtx.beginPath();
+    targetCtx.arc(pr.sx, pr.sy, cellSize * 3.2, 0, Math.PI * 2);
+    targetCtx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+    targetCtx.fill();
+    targetCtx.strokeStyle = '#38bdf8';
+    targetCtx.lineWidth = 2;
+    targetCtx.setLineDash([5, 3]);
+    targetCtx.stroke();
+    targetCtx.restore();
+    if (isMC) {
+      // Vertical Minecraft cyan beacon beam
+      const topP = projectPoint(x, y + 22, z, W, H, cam);
+      const bGrad = targetCtx.createLinearGradient(pr.sx, pr.sy, topP.sx, topP.sy);
+      bGrad.addColorStop(0, 'rgba(56, 189, 248, 0.55)');
+      bGrad.addColorStop(1, 'rgba(56, 189, 248, 0.0)');
+      targetCtx.strokeStyle = bGrad;
+      targetCtx.lineWidth = Math.max(4, cellSize * 0.7);
+      targetCtx.beginPath(); targetCtx.moveTo(pr.sx, pr.sy); targetCtx.lineTo(topP.sx, topP.sy); targetCtx.stroke();
+    }
+    if (cam.layers.labels) {
+      targetCtx.fillStyle = '#7dd3fc';
+      targetCtx.font = 'bold 11px sans-serif';
+      targetCtx.fillText('⚑ ' + asm.id + ' ' + asm.name, pr.sx + cellSize * 1.1, pr.sy - 6);
+    }
+  }
+
+  for (const ex of BUNDLE.scenario.exits) {
+    if (!floorVisible(1) && !floorVisible(0)) continue;
+    const [x, y, z] = ex.position;
+    const pr = projectPoint(x, y + 0.4, z, W, H, cam);
+    if (isMC) {
+      drawVoxelCube(targetCtx, pr.sx, pr.sy, cellSize * 1.15, '#4ade80', '#15803d', 1.2);
+    } else {
+      targetCtx.fillStyle = '#22c55e';
+      targetCtx.fillRect(pr.sx - 5, pr.sy - 5, 10, 10);
+      targetCtx.strokeStyle = '#dcfce7';
+      targetCtx.lineWidth = 1.4;
+      targetCtx.strokeRect(pr.sx - 5, pr.sy - 5, 10, 10);
+    }
+    if (cam.layers.labels) {
+      targetCtx.fillStyle = '#86efac';
+      targetCtx.font = 'bold 10px sans-serif';
+      targetCtx.fillText(ex.id, pr.sx + 7, pr.sy + 3);
+    }
+  }
+
+  // 5. Dynamic Smoke & Fire at tInt
+  const hFrame = BUNDLE.hazardFrames[Math.min(tInt, BUNDLE.hazardFrames.length - 1)];
+  if (hFrame) {
+    if (cam.layers.smoke) {
+      for (const s of hFrame.smoke) {
+        if (!floorVisible(getFloorOfY(s[1]))) continue;
+        const pr = projectPoint(s[0], s[1] + 1.0, s[2], W, H, cam);
+        const alpha = Math.min(0.62, s[3] * 0.65);
+        targetCtx.fillStyle = `rgba(148, 163, 184, ${alpha})`;
+        if (isMC) {
+          const sz = cellSize * (0.75 + s[3] * 0.85);
+          targetCtx.fillRect(pr.sx - sz * 0.5, pr.sy - sz * 0.5, sz, sz);
+        } else {
+          targetCtx.beginPath();
+          targetCtx.arc(pr.sx, pr.sy, cellSize * (0.65 + s[3] * 0.7), 0, Math.PI * 2);
+          targetCtx.fill();
+        }
+      }
+    }
+    if (cam.layers.fire) {
+      const pulse = 0.88 + 0.16 * Math.sin((opts.timeMs || performance.now()) * 0.014);
+      for (const f of hFrame.fire) {
+        if (!floorVisible(getFloorOfY(f[1]))) continue;
+        const pr = projectPoint(f[0], f[1] + 0.45, f[2], W, H, cam);
+        if (isMC) {
+          const sz = cellSize * (0.7 + f[3] * 0.55) * pulse;
+          drawVoxelCube(targetCtx, pr.sx, pr.sy, sz, '#fef08a', '#ea580c', 1.1);
+        } else {
+          const r = cellSize * (0.5 + f[3] * 0.65) * pulse;
+          const grad = targetCtx.createRadialGradient(pr.sx, pr.sy, 0.5, pr.sx, pr.sy, r);
+          grad.addColorStop(0, `rgba(254, 240, 138, ${Math.min(0.95, f[3] + 0.2)})`);
+          grad.addColorStop(0.45, `rgba(249, 115, 22, ${Math.min(0.9, f[3] + 0.1)})`);
+          grad.addColorStop(1, 'rgba(239, 68, 68, 0)');
+          targetCtx.fillStyle = grad;
+          targetCtx.beginPath(); targetCtx.arc(pr.sx, pr.sy, r, 0, Math.PI * 2); targetCtx.fill();
+        }
+      }
+    }
+  }
+
+  // Show pending edited fire source pins (before simulation rerun)
+  for (const ig of configState.fireSources) {
+    const [x, y, z] = ig.position;
+    if (!floorVisible(getFloorOfY(y))) continue;
+    const pr = projectPoint(x, y + 0.7, z, W, H, cam);
+    if (cam.layers.labels) {
+      targetCtx.fillStyle = '#fca5a5';
+      targetCtx.font = 'bold 10px sans-serif';
+      targetCtx.fillText('🔥 ' + ig.name, pr.sx + 7, pr.sy - 6);
+    }
+  }
+
+  // 6. Robots & Motion Trails
+  const hitList = [];
+  const drawList = crowd.agents.map(ag => {
+    const idx = Math.min(tInt, ag.history.length - 1);
+    const nextIdx = Math.min(idx + 1, ag.history.length - 1);
+    const frac = tFloat - Math.floor(tFloat);
+    const p0 = ag.history[idx].pos;
+    const p1 = ag.history[nextIdx].pos;
+    // Smooth interpolation between ticks for silky 30fps video & live playback!
+    const pos = [
+      p0[0] + (p1[0] - p0[0]) * frac,
+      p0[1] + (p1[1] - p0[1]) * frac,
+      p0[2] + (p1[2] - p0[2]) * frac
+    ];
+    const h = ag.history[idx];
+    const hist = ag.history.slice(Math.max(0, idx - 32), idx + 1).map(x => x.pos);
+    const algoCol = ALGO_COLOR_MAP[ag.algorithm] || ag.color;
+    return {
+      id: ag.id, algorithm: ag.algorithm, color: algoCol, floorColor: ag.color,
+      pos, floor: h.floor, phase: h.phase, hp: h.hp, hist
+    };
+  });
+
+  if (cam.layers.trails) {
+    for (const r of drawList) {
+      if (r.hist.length < 2) continue;
+      const isSel = r.id === state.selectedAgentId;
+      targetCtx.save();
+      targetCtx.beginPath();
+      let started = false;
+      for (const p of r.hist) {
+        const pr = projectPoint(p[0], p[1] + 0.4, p[2], W, H, cam);
+        if (!started) { targetCtx.moveTo(pr.sx, pr.sy); started = true; }
+        else targetCtx.lineTo(pr.sx, pr.sy);
+      }
+      targetCtx.strokeStyle = isSel ? '#ffffff' : r.color;
+      targetCtx.globalAlpha = isSel ? 0.95 : 0.48;
+      targetCtx.lineWidth = isSel ? 2.6 : 1.5;
+      targetCtx.stroke();
+      targetCtx.restore();
+    }
+  }
+
+  const projectedRobots = drawList.map(r => ({
+    ...r,
+    ...projectPoint(r.pos[0], r.pos[1] + 0.6, r.pos[2], W, H, cam)
+  })).sort((a, b) => a.depth - b.depth);
+
+  for (const r of projectedRobots) {
+    if (!floorVisible(r.floor)) continue;
+    const isSel = r.id === state.selectedAgentId;
+    const bodyCol = r.phase === 'safe' ? '#22c55e' : (r.phase === 'incapacitated' ? '#ef4444' : r.color);
+
+    if (isMC) {
+      // Minecraft-style humanoid robot avatar (body + colored helmet + selection halo)
+      const bw = Math.max(5, cellSize * 0.72);
+      const bh = Math.max(9, cellSize * 1.45);
+      if (isSel) {
+        targetCtx.strokeStyle = '#ffffff';
+        targetCtx.lineWidth = 2;
+        targetCtx.strokeRect(r.sx - bw * 0.75, r.sy - bh - 3, bw * 1.5, bh + 5);
+      }
+      // Legs/Torso
+      targetCtx.fillStyle = '#1e293b';
+      targetCtx.fillRect(r.sx - bw * 0.42, r.sy - bh * 0.52, bw * 0.84, bh * 0.52);
+      // Chest armor (algorithm color)
+      targetCtx.fillStyle = bodyCol;
+      targetCtx.fillRect(r.sx - bw * 0.5, r.sy - bh * 0.78, bw, bh * 0.36);
+      // Head / Helmet
+      targetCtx.fillStyle = r.phase === 'safe' ? '#86efac' : '#f8fafc';
+      targetCtx.fillRect(r.sx - bw * 0.38, r.sy - bh, bw * 0.76, bh * 0.32);
+      targetCtx.strokeStyle = '#090e1a';
+      targetCtx.lineWidth = 1;
+      targetCtx.strokeRect(r.sx - bw * 0.38, r.sy - bh, bw * 0.76, bh * 0.32);
+    } else {
+      const rad = isSel ? 7 : 5;
+      if (isSel || r.phase === 'incapacitated') {
+        targetCtx.beginPath();
+        targetCtx.arc(r.sx, r.sy, rad + 4, 0, Math.PI * 2);
+        targetCtx.strokeStyle = r.phase === 'incapacitated' ? '#ef4444' : '#ffffff';
+        targetCtx.lineWidth = 2;
+        targetCtx.stroke();
+      }
+      targetCtx.beginPath();
+      targetCtx.arc(r.sx, r.sy, rad, 0, Math.PI * 2);
+      targetCtx.fillStyle = bodyCol;
+      targetCtx.fill();
+      targetCtx.strokeStyle = '#090e1a';
+      targetCtx.lineWidth = 1.5;
+      targetCtx.stroke();
+    }
+
+    if (cam.layers.labels && (isSel || crowd.agents.length <= 8 || cam.zoom > 10.5)) {
+      targetCtx.fillStyle = 'rgba(15,23,42,0.78)';
+      const tag = `${r.id} ${r.hp.toFixed(0)}%`;
+      const tw = targetCtx.measureText(tag).width + 6;
+      targetCtx.fillRect(r.sx - tw * 0.5, r.sy - (isMC ? Math.max(22, cellSize * 2.1) : 20), tw, 13);
+      targetCtx.fillStyle = '#f8fafc';
+      targetCtx.font = 'bold 10px sans-serif';
+      targetCtx.fillText(tag, r.sx - tw * 0.5 + 3, r.sy - (isMC ? Math.max(12, cellSize * 2.1 - 10) : 10));
+    }
+
+    hitList.push({ id: r.id, sx: r.sx, sy: r.sy, rad: 12 });
+  }
+
+  return hitList;
+}
+
+// =========================================================================
+// Right Telemetry Panel
+// =========================================================================
+function renderKPIsAndChart() {
+  const crowd = getCurrentCrowd();
+  if (!crowd) return;
+  const s = crowd.summary;
+  const tInt = Math.min(state.maxTick, Math.floor(state.tick));
+  document.getElementById('tickLabel').textContent = `Tick ${tInt} / ${state.maxTick}`;
+  document.getElementById('scrubber').value = tInt;
+  document.getElementById('runTag').textContent = state.runKey === 'custom' ? `当前配置 (${s.algorithm})` : '最短路对照';
+
+  const hFrame = BUNDLE.hazardFrames[Math.min(tInt, BUNDLE.hazardFrames.length - 1)];
+  const fireCnt = hFrame ? hFrame.fire.length : 0;
+  const smokeCnt = hFrame ? hFrame.smoke.length : 0;
+  const tm = tInt === 0
+    ? { indoor: s.num_agents, outdoor_enroute: 0, safe_at_assembly: 0, incapacitated: 0 }
+    : (crowd.tick_metrics[Math.min(tInt - 1, crowd.tick_metrics.length - 1)] || { indoor: 0, outdoor_enroute: 0, safe_at_assembly: s.safe_at_assembly, incapacitated: s.incapacitated });
+
+  document.getElementById('kpiGrid').innerHTML = `
+    <div class="kpi"><div class="k">安全集结 / 总人数</div><div class="v good">${tm.safe_at_assembly} / ${s.num_agents}</div><div class="sub">室外途中 ${tm.outdoor_enroute} · 室内 ${tm.indoor}</div></div>
+    <div class="kpi"><div class="k">平均剩余血量 HP</div><div class="v" style="color:var(--accent)">${s.mean_final_hp}%</div><div class="sub">存活率 ${(s.survival_rate*100).toFixed(1)}% · 受困 ${tm.incapacitated}</div></div>
+    <div class="kpi"><div class="k">平均总回报 / 均热烟</div><div class="v">${s.mean_reward}</div><div class="sub">热 ${s.mean_cum_heat} · 烟 ${s.mean_cum_smoke}</div></div>
+    <div class="kpi"><div class="k">活跃火 / 烟格数</div><div class="v bad">${fireCnt} / ${smokeCnt}</div><div class="sub">火速 ${BUNDLE.scenario.fireSpeedMultiplier ?? 1}x · ${s.max_workers}线程</div></div>
+  `;
+
+  // Curve chart
+  const cw = chartCanvas.clientWidth, ch = 105;
+  cctx.clearRect(0, 0, cw, ch);
+  cctx.fillStyle = '#0b1220';
+  cctx.fillRect(0, 0, cw, ch);
+  const tms = crowd.tick_metrics;
+  const maxT = Math.max(1, tms.length);
+  const drawCurve = (key, color) => {
+    cctx.beginPath();
+    tms.forEach((m, i) => {
+      const x = (i / maxT) * (cw - 14) + 7;
+      const y = ch - 12 - (m[key] / Math.max(1, s.num_agents)) * (ch - 26);
+      if (i === 0) cctx.moveTo(x, y); else cctx.lineTo(x, y);
+    });
+    cctx.strokeStyle = color;
+    cctx.lineWidth = 2;
+    cctx.stroke();
+  };
+  drawCurve('indoor', '#f59e0b');
+  drawCurve('outdoor_enroute', '#38bdf8');
+  drawCurve('safe_at_assembly', '#22c55e');
+  drawCurve('incapacitated', '#ef4444');
+  const px = (tInt / maxT) * (cw - 14) + 7;
+  cctx.strokeStyle = 'rgba(255,255,255,0.6)';
+  cctx.lineWidth = 1;
+  cctx.beginPath(); cctx.moveTo(px, 6); cctx.lineTo(px, ch - 8); cctx.stroke();
+  cctx.fillStyle = '#94a3b8'; cctx.font = '10px sans-serif';
+  cctx.fillText('橙:室内  蓝:室外途中  绿:集合安全  红:受困', 7, 12);
+
+  renderSelectedInspector(tInt);
+}
+
+function renderAlgoCompareTable() {
+  const cr = BUNDLE.crowd.custom || BUNDLE.crowd.rewardDriven;
+  const byAlgo = cr.summary.by_algorithm || {};
+  const rows = Object.entries(byAlgo).map(([aid, st]) => {
+    const meta = META.algorithms.find(a => a.id === aid);
+    const label = meta ? meta.name.split(' ')[0] : aid;
+    const col = ALGO_COLOR_MAP[aid] || '#38bdf8';
+    return `<tr>
+      <td><i class="dot" style="background:${col};margin-right:4px;"></i>${label} (${st.count})</td>
+      <td class="good">${st.safe}/${st.count}</td>
+      <td>${st.mean_hp}%</td>
+      <td>${st.mean_cum_heat}/${st.mean_cum_smoke}</td>
+      <td class="good">${st.mean_reward}</td>
+    </tr>`;
+  }).join('');
+
+  document.getElementById('algoCompareTable').innerHTML = `
+    <table>
+      <thead><tr><th>算法 (人数)</th><th>安全</th><th>HP</th><th>热/烟</th><th>回报</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+  `;
+}
+
+function renderSelectedInspector(tInt) {
+  const crowd = getCurrentCrowd();
+  if (!crowd || !crowd.agents.length) return;
+  const ag = crowd.agents.find(a => a.id === state.selectedAgentId) || crowd.agents[0];
+  let obsFrame = ag.history[Math.min(tInt, ag.history.length - 1)];
+  for (let k = Math.min(tInt, ag.history.length - 1); k >= 0; k--) {
+    if (ag.history[k].obs) { obsFrame = ag.history[k]; break; }
+  }
+  const obs = obsFrame.obs || { pos: ag.start, floor: ag.start_floor, phase: ag.final_phase, hp: ag.final_hp, clearance: '-', d_exit: '-', d_asm: '-', fire: 0, heat: 0, smoke: 0, vis: 1, crowd: 0 };
+  const algoMeta = META.algorithms.find(a => a.id === ag.algorithm);
+  document.getElementById('selAgentLabel').textContent = `${ag.id} · ${algoMeta ? algoMeta.name.split(' ')[0] : ag.algorithm}`;
+
+  document.getElementById('obsGrid').innerHTML = `
+    <div class="obs-cell"><div class="ok">位置 (X,Y,Z) / 楼层</div><div class="ov">${obs.pos.join(',')} (${obs.floor}F)</div></div>
+    <div class="obs-cell"><div class="ok">阶段 / 血量 HP</div><div class="ov">${obs.phase} · ${obs.hp}%</div></div>
+    <div class="obs-cell"><div class="ok">距出口 / 集合点</div><div class="ov">${obs.d_exit ?? '-'} / ${obs.d_asm ?? '-'}</div></div>
+    <div class="obs-cell"><div class="ok">火 / 热 / 烟</div><div class="ov">${obs.fire} / ${obs.heat} / ${obs.smoke}</div></div>
+    <div class="obs-cell"><div class="ok">走廊净宽 / 拥堵</div><div class="ov">${obs.clearance} 格 / ${obs.crowd} 人</div></div>
+    <div class="obs-cell"><div class="ok">能见度 / 总回报</div><div class="ov">${(obs.vis * 100).toFixed(0)}% / ${ag.total_reward}</div></div>
+  `;
+
+  const bd = ag.reward_breakdown || {};
+  const keys = [
+    ['milestone', '里程碑奖励', '#22c55e'],
+    ['progress', '势场推进', '#38bdf8'],
+    ['time', '时间/楼梯', '#94a3b8'],
+    ['heat', '热辐射惩罚', '#ef4444'],
+    ['smoke', '烟雾惩罚', '#a855f7'],
+    ['fire_margin', '近火安全距', '#f97316'],
+    ['crowd', '瓶颈拥堵', '#eab308']
+  ];
+  const maxAbs = Math.max(40, ...keys.map(k => Math.abs(bd[k[0]] || 0)));
+  document.getElementById('rewardBars').innerHTML = keys.map(([k, label, col]) => {
+    const v = bd[k] || 0;
+    const pct = Math.min(100, (Math.abs(v) / maxAbs) * 100);
+    return `<div class="rbar-row">
+      <span class="rbar-name">${label}</span>
+      <div class="rbar-track"><div class="rbar-fill" style="width:${pct}%;background:${col}"></div></div>
+      <span class="rbar-val" style="color:${v >= 0 ? '#86efac' : '#fca5a5'}">${v >= 0 ? '+' : ''}${v.toFixed(1)}</span>
+    </div>`;
+  }).join('');
+}
+
+// =========================================================================
+// HD Minecraft 3D Observation Video Exporter (Native MediaRecorder -> .webm)
+// =========================================================================
+async function exportMinecraftObservationVideo() {
+  if (!BUNDLE || isRecordingVideo) return;
+  if (typeof MediaRecorder === 'undefined') {
+    alert('当前浏览器不支持 MediaRecorder，请使用最新版 Edge / Chrome。');
+    return;
+  }
+
+  isRecordingVideo = true;
+  const startBtn = document.getElementById('startVideoBtn');
+  const closeBtn = document.getElementById('closeVideoBtn');
+  const status = document.getElementById('vidStatus');
+  const fill = document.getElementById('vidProgFill');
+  startBtn.disabled = true;
+  closeBtn.disabled = true;
+
+  const [W, H] = document.getElementById('vidRes').value.split('x').map(Number);
+  const camMode = document.getElementById('vidCamMode').value;
+  const tps = Number(document.getElementById('vidTps').value);
+  const fps = 30;
+  const crowd = getCurrentCrowd();
+  const maxT = crowd.summary.total_ticks;
+
+  const recCanvas = document.createElement('canvas');
+  recCanvas.width = W;
+  recCanvas.height = H;
+  const rctx = recCanvas.getContext('2d');
+
+  const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+    ? 'video/webm;codecs=vp9'
+    : 'video/webm;codecs=vp8';
+  const stream = recCanvas.captureStream(fps);
+  const recorder = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 6_500_000 });
+  const chunks = [];
+  recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+
+  const donePromise = new Promise(resolve => { recorder.onstop = resolve; });
+  recorder.start();
+
+  const totalFrames = Math.ceil((maxT / tps) * fps) + 25; // extra 0.8s hold on final frame
+  const baseZoom = W >= 1900 ? 15.5 : 10.6;
+  const frameIntervalMs = 1000 / fps;
+
+  status.textContent = `正在录制 ${W}×${H} 我的世界 3D 观测视频（共 ${totalFrames} 帧）...`;
+
+  for (let fi = 0; fi <= totalFrames; fi++) {
+    const tFloat = Math.min(maxT, (fi / fps) * tps);
+    const prog = Math.min(1, fi / totalFrames);
+    const cam = {
+      renderStyle: 'mc3d',
+      floorFilter: 'all',
+      yaw: state.yaw,
+      pitch: state.pitch,
+      zoom: baseZoom,
+      panX: 0,
+      panY: 0,
+      centerX: 43.5,
+      centerY: 7.5,
+      centerZ: 35.5,
+      layers: { fire: true, smoke: true, trails: true, walls: true, labels: true }
+    };
+
+    if (camMode === 'orbit') {
+      cam.yaw = -0.85 + prog * 1.65;
+      cam.pitch = 0.56 + 0.08 * Math.sin(prog * Math.PI * 2);
+    } else if (camMode === 'follow') {
+      const ag = crowd.agents.find(a => a.id === state.selectedAgentId) || crowd.agents[0];
+      const idx = Math.min(Math.floor(tFloat), ag.history.length - 1);
+      const p = ag.history[idx].pos;
+      cam.centerX = p[0]; cam.centerY = p[1]; cam.centerZ = p[2];
+      cam.zoom = baseZoom * 1.75;
+      cam.yaw = -0.55 + prog * 0.7;
+      cam.pitch = 0.52;
+    }
+
+    renderFrameToContext(rctx, W, H, tFloat, cam, { crowd, timeMs: fi * frameIntervalMs });
+
+    // Minecraft-style Observation Camera HUD overlay
+    const tInt = Math.floor(tFloat);
+    const tm = tInt === 0
+      ? { indoor: crowd.summary.num_agents, outdoor_enroute: 0, safe_at_assembly: 0, incapacitated: 0 }
+      : (crowd.tick_metrics[Math.min(tInt - 1, crowd.tick_metrics.length - 1)] || { indoor: 0, outdoor_enroute: 0, safe_at_assembly: crowd.summary.safe_at_assembly, incapacitated: crowd.summary.incapacitated });
+    const hFr = BUNDLE.hazardFrames[Math.min(tInt, BUNDLE.hazardFrames.length - 1)];
+
+    // Top bar
+    rctx.fillStyle = 'rgba(9, 14, 26, 0.78)';
+    rctx.fillRect(18, 16, W - 36, 48);
+    rctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+    rctx.lineWidth = 1.5;
+    rctx.strokeRect(18, 16, W - 36, 48);
+    rctx.fillStyle = '#f8fafc';
+    rctx.font = 'bold 18px sans-serif';
+    rctx.fillText('MINECRAFT 1.21 教学楼 3D 火灾疏散观测回放', 34, 46);
+    rctx.fillStyle = '#38bdf8';
+    rctx.font = 'bold 16px monospace';
+    const rightInfo = `TICK ${String(tInt).padStart(3,'0')}/${maxT}  |  SAFE ${tm.safe_at_assembly}/${crowd.summary.num_agents}  |  FIRE ${hFr ? hFr.fire.length : 0}  |  SPEED ${BUNDLE.scenario.fireSpeedMultiplier ?? 1}x`;
+    const mw = rctx.measureText(rightInfo).width;
+    rctx.fillText(rightInfo, W - mw - 34, 46);
+
+    // Bottom Minecraft actionbar
+    rctx.fillStyle = 'rgba(9, 14, 26, 0.76)';
+    rctx.fillRect(W * 0.22, H - 54, W * 0.56, 36);
+    rctx.fillStyle = '#fde047';
+    rctx.font = 'bold 15px sans-serif';
+    const barTxt = `室内疏散: ${tm.indoor}   室外集结中: ${tm.outdoor_enroute}   安全到达集合点: ${tm.safe_at_assembly}   平均HP: ${crowd.summary.mean_final_hp}%`;
+    const btw = rctx.measureText(barTxt).width;
+    rctx.fillText(barTxt, (W - btw) * 0.5, H - 31);
+
+    fill.style.width = `${Math.round(prog * 100)}%`;
+    if (fi % 5 === 0) {
+      status.textContent = `正在渲染并编码第 ${fi}/${totalFrames} 帧 (${Math.round(prog * 100)}%)...`;
+    }
+    // Pace to ~30fps so MediaRecorder captures crisp real-time timestamps
+    await new Promise(r => setTimeout(r, 22));
+  }
+
+  recorder.stop();
+  await donePromise;
+
+  const blob = new Blob(chunks, { type: 'video/webm' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `minecraft_evacuation_${crowd.summary.num_agents}agents_speed${BUNDLE.scenario.fireSpeedMultiplier ?? 1}x.webm`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+
+  status.textContent = `✅ 导出成功！视频大小 ${(blob.size / 1024 / 1024).toFixed(2)} MB，已自动下载。`;
+  startBtn.disabled = false;
+  closeBtn.disabled = false;
+  isRecordingVideo = false;
+}
+
+// =========================================================================
+// UI Wiring
+// =========================================================================
+function syncRenderStyleButtons() {
+  document.querySelectorAll('#renderStyleSeg button').forEach(b => b.classList.toggle('active', b.dataset.style === state.renderStyle));
+  document.querySelectorAll('#floorSeg button').forEach(b => b.classList.toggle('active', b.dataset.floor === String(state.floorFilter)));
+  document.getElementById('floorSeg').style.display = state.renderStyle === 'floor2d' ? 'inline-flex' : 'none';
+  document.getElementById('camHint').textContent = state.renderStyle === 'floor2d'
+    ? '左键拖拽平移 · 滚轮缩放 · 切换楼层精准点选布点'
+    : '左键拖拽旋转 · 滚轮缩放 · Shift+拖拽平移';
+}
+
+function bindUI() {
+  document.querySelectorAll('#renderStyleSeg button').forEach(btn => {
+    btn.onclick = () => { state.renderStyle = btn.dataset.style; syncRenderStyleButtons(); };
+  });
+  document.querySelectorAll('#floorSeg button').forEach(btn => {
+    btn.onclick = () => { state.floorFilter = btn.dataset.floor; syncRenderStyleButtons(); };
+  });
+  document.querySelectorAll('#speedSeg button').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('#speedSeg button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.speed = Number(btn.dataset.speed);
+    };
+  });
+
+  // Left sliders
+  document.getElementById('fireSpeedRange').oninput = e => {
+    configState.fireSpeedMultiplier = Number(e.target.value);
+    document.getElementById('fireSpeedVal').textContent = configState.fireSpeedMultiplier.toFixed(1) + 'x';
+  };
+  document.getElementById('smokeEmitRange').oninput = e => {
+    configState.smokeEmission = Number(e.target.value);
+    document.getElementById('smokeEmitVal').textContent = configState.smokeEmission.toFixed(2);
+  };
+  document.getElementById('maxTicksRange').oninput = e => {
+    configState.totalTicks = Number(e.target.value);
+    document.getElementById('maxTicksVal').textContent = configState.totalTicks;
+  };
+
+  // Resample N agents
+  document.getElementById('resampleBtn').onclick = async () => {
+    const n = Math.max(1, Math.min(60, Number(document.getElementById('agentCountInput').value) || 20));
+    const seed = Number(document.getElementById('seedInput').value) || 42;
+    const algo = document.getElementById('globalAlgoSel').value;
+    const resp = await fetch('/api/sample-agents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ numAgents: n, defaultAlgorithm: algo, seed, fireSources: configState.fireSources })
+    });
+    const d = await resp.json();
+    configState.agents = d.agents;
+    renderAgentConfigList();
+    document.getElementById('simStatus').textContent = `已按数量生成 ${n} 个有效室内点位，点击「运行仿真」开始计算`;
+  };
+
+  // Apply global algorithm to all agents
+  document.getElementById('applyAllAlgoBtn').onclick = () => {
+    const algo = document.getElementById('globalAlgoSel').value;
+    configState.agents.forEach(a => { a.algorithm = algo; });
+    renderAgentConfigList();
+  };
+
+  // Presets: Single-agent test & Round-robin across all registered algorithms
+  document.getElementById('presetSoloBtn').onclick = () => {
+    const algo = document.getElementById('globalAlgoSel').value;
+    configState.agents = [
+      { id: 'R01', start: [31, 13, 12], floor: 3, algorithm: algo }
+    ];
+    document.getElementById('agentCountInput').value = 1;
+    renderAgentConfigList();
+    runSimulationFromUI();
+  };
+  document.getElementById('presetMixBtn').onclick = () => {
+    const ids = META.algorithms.map(a => a.id);
+    configState.agents.forEach((a, i) => { a.algorithm = ids[i % ids.length]; });
+    renderAgentConfigList();
+    runSimulationFromUI();
+  };
+
+  document.getElementById('placeFireBtn').onclick = () => enterPlacingMode({ type: 'add_fire' });
+  document.getElementById('placeAgentBtn').onclick = () => enterPlacingMode({ type: 'add_agent' });
+  document.getElementById('cancelPlaceBtn').onclick = exitPlacingMode;
+  document.getElementById('runSimBtn').onclick = runSimulationFromUI;
+
+  // Export video button
+  document.getElementById('openVideoBtn').onclick = () => { document.getElementById('videoModal').style.display = 'flex'; };
+  document.getElementById('closeVideoBtn').onclick = () => { document.getElementById('videoModal').style.display = 'none'; };
+  document.getElementById('startVideoBtn').onclick = exportMinecraftObservationVideo;
+
+  // Camera & Playback
+  document.getElementById('resetCamBtn').onclick = () => {
+    state.yaw = -0.62; state.pitch = 0.58; state.zoom = 8.8; state.panX = 0; state.panY = 0;
+    state.zoom2d = 8.4; state.pan2dX = 0; state.pan2dY = 0;
+  };
+  const playBtn = document.getElementById('playBtn');
+  const togglePlay = () => {
+    state.playing = !state.playing;
+    playBtn.textContent = state.playing ? '⏸ 暂停' : '▶ 播放';
+  };
+  playBtn.onclick = togglePlay;
+  document.getElementById('restartBtn').onclick = () => { state.tick = 0; renderKPIsAndChart(); };
+  document.getElementById('stepBackBtn').onclick = () => { state.playing = false; playBtn.textContent = '▶ 播放'; state.tick = Math.max(0, Math.floor(state.tick) - 1); renderKPIsAndChart(); };
+  document.getElementById('stepFwdBtn').onclick = () => { state.playing = false; playBtn.textContent = '▶ 播放'; state.tick = Math.min(state.maxTick, Math.floor(state.tick) + 1); renderKPIsAndChart(); };
+  document.getElementById('scrubber').oninput = e => { state.tick = Number(e.target.value); renderKPIsAndChart(); };
+
+  for (const [id, k] of [['chkFire', 'fire'], ['chkSmoke', 'smoke'], ['chkTrails', 'trails'], ['chkWalls', 'walls'], ['chkLabels', 'labels'], ['chkOrbit', 'orbit']]) {
+    document.getElementById(id).onchange = e => { state.layers[k] = e.target.checked; };
+  }
+
+  window.addEventListener('keydown', e => {
+    if (e.code === 'Escape' && state.placingMode) exitPlacingMode();
+    if (e.code === 'Space' && !['INPUT', 'SELECT'].includes(document.activeElement.tagName)) {
+      e.preventDefault();
+      togglePlay();
+    }
+  });
+
+  // Mouse interaction on viewport
+  let dragging = false, moved = false, lx = 0, ly = 0;
+  canvas.addEventListener('mousedown', e => { dragging = true; moved = false; lx = e.clientX; ly = e.clientY; });
+  window.addEventListener('mouseup', e => {
+    if (dragging && !moved && e.target === canvas) {
+      const rect = canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+      if (state.placingMode) {
+        handleMapPlacementClick(mx, my);
+      } else {
+        let best = null, bestD = 18;
+        for (const r of screenRobots) {
+          const d = Math.hypot(r.sx - mx, r.sy - my);
+          if (d < bestD) { bestD = d; best = r.id; }
+        }
+        if (best) {
+          state.selectedAgentId = best;
+          renderAgentConfigList();
+          renderSelectedInspector(Math.floor(state.tick));
+        }
+      }
+    }
+    dragging = false;
+  });
+  window.addEventListener('mousemove', e => {
+    if (!dragging) return;
+    const dx = e.clientX - lx, dy = e.clientY - ly;
+    if (Math.abs(dx) + Math.abs(dy) > 3) moved = true;
+    lx = e.clientX; ly = e.clientY;
+    if (state.renderStyle === 'floor2d') {
+      state.pan2dX += dx; state.pan2dY += dy;
+    } else {
+      if (e.shiftKey || e.buttons === 2) { state.panX += dx; state.panY += dy; }
+      else {
+        state.yaw += dx * 0.007;
+        state.pitch = Math.max(0.15, Math.min(1.42, state.pitch + dy * 0.007));
+      }
+    }
+  });
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const factor = e.deltaY < 0 ? 1.1 : 0.91;
+    if (state.renderStyle === 'floor2d') state.zoom2d = Math.max(3, Math.min(28, state.zoom2d * factor));
+    else state.zoom = Math.max(3, Math.min(26, state.zoom * factor));
+  }, { passive: false });
+}
+
+let lastTs = performance.now();
+let lastHudTick = -1;
+function loop(ts) {
+  const dt = Math.min(0.1, (ts - lastTs) / 1000);
+  lastTs = ts;
+  if (state.playing && !isRecordingVideo) {
+    state.tick += dt * 7.5 * state.speed;
+    if (state.tick >= state.maxTick) state.tick = 0;
+  }
+  if (state.layers.orbit && state.renderStyle !== 'floor2d') {
+    state.yaw += dt * 0.25;
+  }
+  screenRobots = renderFrameToContext(ctx, canvas.clientWidth, canvas.clientHeight, state.tick, state, { timeMs: ts });
+  const tInt = Math.floor(state.tick);
+  if (tInt !== lastHudTick) {
+    lastHudTick = tInt;
+    renderKPIsAndChart();
+  }
+  requestAnimationFrame(loop);
+}
+
+init();
+</script>
+</body>
+</html>

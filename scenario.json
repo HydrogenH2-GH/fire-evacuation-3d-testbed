@@ -1,0 +1,47 @@
+{
+  "world": "assets/a1",
+  "minecraftVersion": "1.21",
+  "bounds": [0, 87, 0, 26, 0, 71],
+  "description": "Teaching Building 3D Fire Evacuation Scenario (4 floors + central courtyard & SE plaza)",
+  "exits": [
+    {"id": "E1", "name": "NW_Lobby", "position": [16, 2, 17]},
+    {"id": "E2", "name": "NC_MainHall", "position": [34, 2, 17]},
+    {"id": "E3", "name": "NE_Lobby", "position": [56, 2, 17]},
+    {"id": "E4", "name": "West_Wing", "position": [16, 2, 37]},
+    {"id": "E5", "name": "SW_Courtyard", "position": [23, 2, 51]},
+    {"id": "E6", "name": "SC_MainDoor", "position": [48, 2, 51]},
+    {"id": "E7", "name": "SE_PlazaExit", "position": [75, 3, 59]},
+    {"id": "E8", "name": "East_WingExit", "position": [75, 2, 44]}
+  ],
+  "assemblyPoints": [
+    {"id": "A1", "name": "Central_Courtyard", "position": [53, 2, 24]},
+    {"id": "A2", "name": "Southeast_Plaza", "position": [81, 2, 50]}
+  ],
+  "fireSources": [
+    {"name": "NorthCenter_1F_Hall", "position": [34, 3, 14], "startTick": 0, "intensity": 0.90},
+    {"name": "SouthCenter_2F_Room", "position": [45, 9, 56], "startTick": 2, "intensity": 0.85},
+    {"name": "WestNorth_1F_Desks", "position": [14, 4, 9], "startTick": 5, "intensity": 0.80}
+  ],
+  "singleAgentDemo": {
+    "agentId": "R01_Solo",
+    "start": [32, 13, 12],
+    "notes": "Starts on 3F North-Center classroom directly above NorthCenter_1F_Hall ignition; shortest route descends into rising smoke & flame near E2, forcing reward-driven rerouting to safer stairs/exits."
+  },
+  "crowdDemo": {
+    "numAgents": 30,
+    "seed": 42,
+    "maxWorkers": 8,
+    "replanInterval": 8,
+    "maxTicks": 210
+  },
+  "hazard": {
+    "totalTicks": 210,
+    "baseFireSpread": 0.085,
+    "fuelSpreadBoost": 0.22,
+    "upwardBuoyancyFire": 1.45,
+    "smokeEmission": 0.34,
+    "smokeDiffusion": 0.22,
+    "smokeUpwardBoost": 2.1,
+    "lethalFireThreshold": 0.78
+  }
+}
