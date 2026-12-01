@@ -129,6 +129,40 @@
     display: none; align-items: center; gap: 10px; z-index: 10;
     box-shadow: 0 6px 24px rgba(0,0,0,0.45);
   }
+  .broadcast-banner {
+    position: absolute; top: 48px; left: 12px; right: 12px;
+    background: rgba(153, 27, 27, 0.92);
+    border: 1px solid #f87171;
+    color: #fef2f2;
+    padding: 7px 12px;
+    border-radius: 9px;
+    font-size: 12px;
+    font-weight: 600;
+    display: none;
+    align-items: center;
+    gap: 8px;
+    z-index: 9;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+  }
+  .stair-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; margin-bottom: 6px; }
+  .stair-btn {
+    border: 1px solid var(--border); background: #0b1220; color: var(--muted);
+    padding: 4px 6px; border-radius: 6px; font-size: 10px; cursor: pointer; text-align: left;
+    transition: all 0.15s;
+  }
+  .stair-btn.closed {
+    background: rgba(239, 68, 68, 0.22); border-color: #ef4444; color: #fecaca; font-weight: 700;
+  }
+  .bc-item {
+    background: rgba(11, 18, 32, 0.85); border-left: 3px solid #ef4444;
+    border-radius: 5px; padding: 6px 7px; margin-bottom: 6px; font-size: 11px; line-height: 1.45;
+  }
+  .bc-item.llm { border-left-color: #a855f7; }
+  .bc-meta { font-size: 10px; color: var(--muted); margin-bottom: 3px; display: flex; justify-content: space-between; }
+  pre.vec-box {
+    background: #070b15; border: 1px solid var(--border); border-radius: 5px;
+    padding: 6px; font-size: 10px; color: #93c5fd; overflow-x: auto; max-height: 130px; margin-top: 4px;
+  }
   .legend-item { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); }
   .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
   .sq { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
@@ -315,6 +349,44 @@
         <div class="item-list" id="fireList" style="max-height:150px;"></div>
       </div>
 
+      <!-- Closures (Roadblocks) & LLM Evacuation Commander -->
+      <div class="card">
+        <h3>
+          <span>🚧 封路接口 &amp; LLM 引导员广播</span>
+          <button class="btn sm warn" id="placeClosureBtn">+ 地图封路</button>
+        </h3>
+        <div style="font-size:10px;color:var(--muted);margin-bottom:5px;">一键封闭教学楼楼梯间（点击切换封锁，将广播全员绕行）：</div>
+        <div class="stair-grid" id="stairGrid"></div>
+        <div class="item-list" id="customClosureList" style="max-height:95px;margin-bottom:6px;"></div>
+
+        <div style="border-top:1px solid var(--border);padding-top:7px;margin-top:4px;">
+          <div class="form-row">
+            <label>引导员模式</label>
+            <select id="commanderModeSel" style="flex:1;max-width:195px;">
+              <option value="builtin_thermal" selected>内置温度推理引导员 (免Key)</option>
+              <option value="llm_api">真实大语言模型 API (OpenAI兼容)</option>
+              <option value="off">关闭引导员</option>
+            </select>
+          </div>
+          <div class="form-row">
+            <label>巡检间隔</label>
+            <div class="slider-row">
+              <input type="range" id="cmdIntervalRange" min="6" max="30" step="2" value="12" />
+              <span class="slider-val" id="cmdIntervalVal">12t</span>
+            </div>
+          </div>
+          <div id="llmApiFields" style="display:none;background:rgba(11,18,32,0.7);border:1px solid var(--border);border-radius:7px;padding:6px;margin-bottom:6px;">
+            <div class="form-row"><label>Base URL</label><input type="text" id="llmBaseUrl" placeholder="https://api.deepseek.com/v1" style="width:185px;" /></div>
+            <div class="form-row"><label>API Key</label><input type="password" id="llmApiKey" placeholder="sk-... (仅内存转发不落盘)" style="width:185px;" /></div>
+            <div class="form-row" style="margin-bottom:0;"><label>Model</label><input type="text" id="llmModel" placeholder="deepseek-chat / qwen-plus" style="width:185px;" /></div>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;font-size:11px;color:#cbd5e1;cursor:pointer;">
+            <input type="checkbox" id="chkLocalVision" style="accent-color:var(--accent);" />
+            个体局部盲视野 (半径10格 · 依赖广播提前避险)
+          </label>
+        </div>
+      </div>
+
       <!-- Agents: Count, Positions, Per-Agent Algorithms -->
       <div class="card">
         <h3>
@@ -365,22 +437,30 @@
       <span id="placingText">点击地图放置位置...</span>
       <button class="btn sm" id="cancelPlaceBtn" style="background:#090e1a;color:#fff;">取消 (ESC)</button>
     </div>
+    <div class="broadcast-banner" id="broadcastBanner">
+      <span>📢</span>
+      <span id="broadcastText"></span>
+    </div>
     <div class="hud-top">
       <div class="hud-pill">
-        <span class="legend-item"><i class="sq" style="background:#ef4444"></i>着火/火焰</span>
+        <span class="legend-item"><i class="sq" style="background:#ef4444"></i>着火/封路</span>
         <span class="legend-item"><i class="dot" style="background:#94a3b8"></i>烟雾</span>
         <span class="legend-item"><i class="sq" style="background:#22c55e"></i>出口</span>
         <span class="legend-item"><i class="dot" style="background:#38bdf8"></i>集合点</span>
+        <span class="legend-item"><i class="dot" style="background:#facc15"></i>温度传感器</span>
+        <span class="legend-item"><i class="dot" style="background:#c084fc"></i>LLM推测火源</span>
         <span class="legend-item" style="color:#cbd5e1;" id="camHint">左键拖拽旋转 · 滚轮缩放 · Shift+拖拽平移</span>
       </div>
     </div>
     <div class="layer-bar">
       <label><input type="checkbox" id="chkFire" checked /> 火焰</label>
       <label><input type="checkbox" id="chkSmoke" checked /> 烟雾</label>
+      <label><input type="checkbox" id="chkSensors" checked /> 传感器</label>
+      <label><input type="checkbox" id="chkClosures" checked /> 封路警戒</label>
       <label><input type="checkbox" id="chkTrails" checked /> 轨迹</label>
       <label><input type="checkbox" id="chkWalls" checked /> 墙体</label>
       <label><input type="checkbox" id="chkLabels" checked /> 标注</label>
-      <label><input type="checkbox" id="chkOrbit" /> 自动环绕视角</label>
+      <label><input type="checkbox" id="chkOrbit" /> 自动环绕</label>
     </div>
     <div class="playback">
       <button class="btn primary" id="playBtn">⏸ 暂停</button>
@@ -413,6 +493,12 @@
     <div class="card">
       <h3>各接入算法实测对比</h3>
       <div id="algoCompareTable"></div>
+    </div>
+
+    <div class="card">
+      <h3>🌡️ 温度传感器 &amp; LLM 引导员广播 <span id="cmdCountBadge" style="color:#c084fc"></span></h3>
+      <div id="topSensorsTable" style="margin-bottom:8px;"></div>
+      <div id="broadcastLog" style="max-height:210px;overflow-y:auto;"></div>
     </div>
 
     <div class="card">
@@ -473,14 +559,19 @@ let configState = {
   smokeEmission: 0.34,
   totalTicks: 210,
   fireSources: [],
-  agents: []
+  agents: [],
+  closedStairIds: [],
+  customClosures: [],
+  commanderMode: 'builtin_thermal',
+  commanderInterval: 12,
+  localVision: false
 };
 
 // Viewer & playback state
 let state = {
   renderStyle: 'mc3d',   // 'mc3d' | 'xray3d' | 'floor2d'
   floorFilter: 'all',
-  runKey: 'custom',      // 'custom' | 'shortestPath'
+  runKey: 'custom',
   tick: 0,
   maxTick: 100,
   playing: true,
@@ -496,8 +587,8 @@ let state = {
   zoom2d: 8.4,
   pan2dX: 0,
   pan2dY: 0,
-  layers: { fire: true, smoke: true, trails: true, walls: true, labels: true, orbit: false },
-  // Click-to-place mode: null | {type:'add_fire'} | {type:'move_fire', idx} | {type:'add_agent'} | {type:'move_agent', idx}
+  layers: { fire: true, smoke: true, sensors: true, closures: true, trails: true, walls: true, labels: true, orbit: false },
+  // Click-to-place mode
   placingMode: null
 };
 
@@ -548,6 +639,7 @@ async function init() {
   }
 
   renderFireList();
+  renderStairClosuresUI();
   renderAgentConfigList();
   syncMaxTick();
   selectDefaultAgent();
@@ -555,6 +647,7 @@ async function init() {
   resize();
   window.addEventListener('resize', resize);
   renderAlgoCompareTable();
+  renderBroadcastLog();
   requestAnimationFrame(loop);
 }
 
@@ -648,6 +741,52 @@ function renderFireList() {
   });
 }
 
+function renderStairClosuresUI() {
+  const grid = document.getElementById('stairGrid');
+  const stairs = META?.presetStairwells || [];
+  grid.innerHTML = stairs.map(st => {
+    const isClosed = configState.closedStairIds.includes(st.id);
+    return `<button class="stair-btn ${isClosed ? 'closed' : ''}" data-stair="${st.id}" title="${st.name}">
+      ${isClosed ? '⛔ ' : '🪜 '}${st.name.replace(' (', ' ' ).replace(')', '')}
+    </button>`;
+  }).join('');
+  grid.querySelectorAll('button[data-stair]').forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.dataset.stair;
+      const idx = configState.closedStairIds.indexOf(id);
+      if (idx >= 0) configState.closedStairIds.splice(idx, 1);
+      else configState.closedStairIds.push(id);
+      renderStairClosuresUI();
+    };
+  });
+
+  const cwrap = document.getElementById('customClosureList');
+  cwrap.innerHTML = configState.customClosures.map((cl, idx) => `
+    <div class="item-row">
+      <div class="item-top">
+        <span style="color:#fca5a5;font-weight:700;">⛔ ${cl.name || ('自定义封路 #' + (idx + 1))}</span>
+        <button class="btn sm danger" data-del-cl="${idx}">✕</button>
+      </div>
+      <div class="item-top">
+        <span>XYZ: ${cl.center.join(',')}</span>
+        <div style="display:flex;align-items:center;gap:4px;">
+          <span>半径</span><input type="number" min="1" max="6" value="${cl.radius}" data-clidx="${idx}" data-field="radius" style="width:36px;padding:1px 3px;" />
+          <span>t0</span><input type="number" min="0" max="200" value="${cl.startTick}" data-clidx="${idx}" data-field="startTick" style="width:40px;padding:1px 3px;" />
+        </div>
+      </div>
+    </div>
+  `).join('');
+  cwrap.querySelectorAll('button[data-del-cl]').forEach(b => {
+    b.onclick = () => { configState.customClosures.splice(Number(b.dataset.delCl), 1); renderStairClosuresUI(); };
+  });
+  cwrap.querySelectorAll('input[data-clidx]').forEach(inp => {
+    inp.onchange = () => {
+      const idx = Number(inp.dataset.clidx);
+      configState.customClosures[idx][inp.dataset.field] = Number(inp.value);
+    };
+  });
+}
+
 function renderAgentConfigList() {
   const wrap = document.getElementById('agentConfigList');
   const algoOpts = (cur) => META.algorithms.map(a =>
@@ -729,6 +868,7 @@ function enterPlacingMode(mode) {
   else if (mode.type === 'move_fire') txt.textContent = `🔥 请在 ${fl}F 平面图上点击移动着火点 #${mode.idx + 1}`;
   else if (mode.type === 'add_agent') txt.textContent = `🤖 请在 ${fl}F 平面图上点击要放置新机器人的位置`;
   else if (mode.type === 'move_agent') txt.textContent = `🤖 请在 ${fl}F 平面图上点击移动 ${configState.agents[mode.idx].id}`;
+  else if (mode.type === 'add_closure') txt.textContent = `🚧 请在 ${fl}F 平面图上点击要设置封锁路障的位置`;
   banner.style.display = 'flex';
 }
 
@@ -788,6 +928,16 @@ async function handleMapPlacementClick(mx, my) {
     configState.agents[mode.idx].start = snapped.position;
     configState.agents[mode.idx].floor = snapped.floor;
     renderAgentConfigList();
+  } else if (mode.type === 'add_closure') {
+    configState.customClosures.push({
+      kind: 'custom',
+      name: `${snapped.floor}F封锁点 (${snapped.position[0]},${snapped.position[2]})`,
+      center: snapped.position,
+      radius: 2,
+      startTick: 0,
+      reason: '前端地图手动封路'
+    });
+    renderStairClosuresUI();
   }
   document.getElementById('simStatus').textContent = `已吸附至有效室内方块 ${snapped.position.join(',')} (${snapped.floor}F)，点击「运行仿真」生效`;
   exitPlacingMode();
@@ -804,6 +954,17 @@ async function runSimulationFromUI() {
   status.textContent = '后端正在运行火烟蔓延与多线程并发寻路...';
 
   try {
+    const closuresPayload = [
+      ...configState.closedStairIds.map(sid => ({ kind: 'preset', target_id: sid, startTick: 0, reason: '前端手动封闭楼梯间' })),
+      ...configState.customClosures
+    ];
+    const commanderPayload = {
+      mode: configState.commanderMode,
+      interval: configState.commanderInterval,
+      baseUrl: document.getElementById('llmBaseUrl').value.trim(),
+      apiKey: document.getElementById('llmApiKey').value.trim(),
+      model: document.getElementById('llmModel').value.trim()
+    };
     const payload = {
       agents: configState.agents.map(a => ({ id: a.id, start: a.start, algorithm: a.algorithm })),
       fireSources: configState.fireSources,
@@ -813,6 +974,9 @@ async function runSimulationFromUI() {
         totalTicks: configState.totalTicks,
         smokeEmission: configState.smokeEmission
       },
+      closures: closuresPayload,
+      commander: commanderPayload,
+      localVisionRadius: configState.localVision ? 10 : null,
       maxWorkers: 8,
       replanInterval: 8
     };
@@ -839,6 +1003,7 @@ async function runSimulationFromUI() {
     syncMaxTick();
     selectDefaultAgent();
     renderAlgoCompareTable();
+    renderBroadcastLog();
     renderKPIsAndChart();
 
     const ms = BUNDLE.meta.serverComputeMs || 0;
@@ -1115,6 +1280,88 @@ function renderFrameToContext(targetCtx, W, H, tFloat, cam, opts = {}) {
     }
   }
 
+  // 5b. Active Roadblocks / Closed Stairwells (Red/Amber Hazard Barricades)
+  const closures = crowd.closures || [];
+  if (cam.layers.closures !== false && closures.length > 0) {
+    for (const cl of closures) {
+      if (tInt < cl.start_tick || tInt > cl.end_tick) continue;
+      for (const c of (cl.cells || [])) {
+        if (!floorVisible(getFloorOfY(c[1]))) continue;
+        const pr = projectPoint(c[0], c[1] + 0.35, c[2], W, H, cam);
+        targetCtx.fillStyle = cl.source === 'llm_commander' ? 'rgba(192, 38, 211, 0.58)' : 'rgba(239, 68, 68, 0.62)';
+        targetCtx.fillRect(pr.sx - cellSize * 0.45, pr.sy - cellSize * 0.45, cellSize * 0.9, cellSize * 0.9);
+      }
+      const [cx, cy, cz] = cl.center;
+      if (floorVisible(getFloorOfY(cy))) {
+        const cpr = projectPoint(cx, cy + 1.2, cz, W, H, cam);
+        targetCtx.save();
+        targetCtx.strokeStyle = cl.source === 'llm_commander' ? '#e879f9' : '#f87171';
+        targetCtx.lineWidth = 2;
+        targetCtx.strokeRect(cpr.sx - 8, cpr.sy - 8, 16, 16);
+        targetCtx.restore();
+        if (cam.layers.labels) {
+          targetCtx.fillStyle = cl.source === 'llm_commander' ? '#f5d0fe' : '#fecaca';
+          targetCtx.font = 'bold 10px sans-serif';
+          targetCtx.fillText('⛔ ' + cl.name.split(' ')[0], cpr.sx + 10, cpr.sy + 3);
+        }
+      }
+    }
+  }
+
+  // 5c. Temperature Sensors (Live Color-Coded Thermal Probes)
+  const sFrames = crowd.sensor_frames || [];
+  if (cam.layers.sensors !== false && sFrames.length > 0) {
+    const sf = sFrames[Math.min(tInt, sFrames.length - 1)];
+    if (sf && sf.readings) {
+      for (const sr of sf.readings) {
+        if (!floorVisible(sr.floor)) continue;
+        const pr = projectPoint(sr.pos[0], sr.pos[1] + 0.9, sr.pos[2], W, H, cam);
+        const col = sr.alert_level >= 3 ? '#ef4444' : (sr.alert_level === 2 ? '#f97316' : (sr.alert_level === 1 ? '#facc15' : '#38bdf8'));
+        const rad = sr.alert_level >= 2 ? 4.8 : 3.2;
+        targetCtx.beginPath();
+        targetCtx.arc(pr.sx, pr.sy, rad, 0, Math.PI * 2);
+        targetCtx.fillStyle = col;
+        targetCtx.fill();
+        targetCtx.strokeStyle = '#090e1a';
+        targetCtx.lineWidth = 1;
+        targetCtx.stroke();
+        if (cam.layers.labels && sr.alert_level >= 1) {
+          targetCtx.fillStyle = col;
+          targetCtx.font = 'bold 10px monospace';
+          targetCtx.fillText(`${sr.temp_c.toFixed(0)}°C`, pr.sx + 6, pr.sy + 3);
+        }
+      }
+    }
+  }
+
+  // 5d. LLM Commander Inferred Fire Locations (Pulsing Purple Target Rings)
+  const cmdEvts = crowd.commander_events || [];
+  let latestCmd = null;
+  for (const ev of cmdEvts) {
+    if (ev.tick <= tInt) latestCmd = ev;
+  }
+  if (latestCmd && latestCmd.inferred_fires && latestCmd.inferred_fires.length > 0) {
+    const ringPulse = 1.0 + 0.18 * Math.sin((opts.timeMs || performance.now()) * 0.008);
+    for (const inf of latestCmd.inferred_fires) {
+      const ep = inf.estimated_pos;
+      if (!ep || !floorVisible(inf.floor || getFloorOfY(ep[1]))) continue;
+      const pr = projectPoint(ep[0], ep[1] + 0.8, ep[2], W, H, cam);
+      targetCtx.save();
+      targetCtx.beginPath();
+      targetCtx.arc(pr.sx, pr.sy, cellSize * 2.1 * ringPulse, 0, Math.PI * 2);
+      targetCtx.strokeStyle = '#c084fc';
+      targetCtx.lineWidth = 2.2;
+      targetCtx.setLineDash([4, 3]);
+      targetCtx.stroke();
+      targetCtx.restore();
+      if (cam.layers.labels) {
+        targetCtx.fillStyle = '#e9d5ff';
+        targetCtx.font = 'bold 10px sans-serif';
+        targetCtx.fillText(`🎯 推测火源(${Math.round((inf.confidence || 0.8) * 100)}%)`, pr.sx + cellSize * 1.4, pr.sy + 4);
+      }
+    }
+  }
+
   // 6. Robots & Motion Trails
   const hitList = [];
   const drawList = crowd.agents.map(ag => {
@@ -1278,7 +1525,80 @@ function renderKPIsAndChart() {
   cctx.fillStyle = '#94a3b8'; cctx.font = '10px sans-serif';
   cctx.fillText('橙:室内  蓝:室外途中  绿:集合安全  红:受困', 7, 12);
 
+  renderTopSensorsAndBanner(tInt);
   renderSelectedInspector(tInt);
+}
+
+function renderTopSensorsAndBanner(tInt) {
+  const crowd = getCurrentCrowd();
+  if (!crowd) return;
+
+  // Live broadcast banner over 3D canvas
+  const bcs = crowd.broadcasts || [];
+  let activeBc = null;
+  for (const b of bcs) {
+    if (b.tick <= tInt && tInt - b.tick <= 26) activeBc = b;
+  }
+  const banner = document.getElementById('broadcastBanner');
+  if (activeBc) {
+    banner.style.display = 'flex';
+    document.getElementById('broadcastText').textContent = `[Tick ${activeBc.tick}] ${activeBc.message}`;
+  } else {
+    banner.style.display = 'none';
+  }
+
+  // Live Top-5 hottest temperature sensors
+  const sFrames = crowd.sensor_frames || [];
+  const sf = sFrames[Math.min(tInt, sFrames.length - 1)];
+  const wrap = document.getElementById('topSensorsTable');
+  if (!sf || !sf.readings) {
+    wrap.innerHTML = '<div style="font-size:11px;color:var(--muted);">暂无传感器数据</div>';
+    return;
+  }
+  const top5 = [...sf.readings].sort((a, b) => b.temp_c - a.temp_c).slice(0, 5);
+  wrap.innerHTML = `<table>
+    <thead><tr><th>温度传感器</th><th>温度</th><th>温升ΔT</th><th>烟雾</th></tr></thead>
+    <tbody>${top5.map(r => {
+      const cls = r.alert_level >= 3 ? 'bad' : (r.alert_level >= 1 ? 'warn' : '');
+      return `<tr><td>${r.id} (${r.floor}F)</td><td class="${cls}">${r.temp_c}°C</td><td>${r.delta_t >= 0 ? '+' : ''}${r.delta_t}</td><td>${r.smoke}</td></tr>`;
+    }).join('')}</tbody>
+  </table>`;
+}
+
+function renderBroadcastLog() {
+  const crowd = getCurrentCrowd();
+  if (!crowd) return;
+  const bcs = crowd.broadcasts || [];
+  const evts = crowd.commander_events || [];
+  document.getElementById('cmdCountBadge').textContent = `${bcs.length} 条广播 · ${evts.length} 次推理`;
+  const wrap = document.getElementById('broadcastLog');
+  if (!bcs.length && !evts.length) {
+    wrap.innerHTML = '<div style="font-size:11px;color:var(--muted);">当前未触发封路或引导员广播。</div>';
+    return;
+  }
+  const evtByTick = {};
+  evts.forEach(e => { evtByTick[e.tick] = e; });
+  wrap.innerHTML = bcs.map(b => {
+    const ev = evtByTick[b.tick];
+    const infHtml = (b.inferred_fires || []).map(f =>
+      `<div>🎯 推测火源: <b>${f.zone || (f.floor + 'F')}</b> [${(f.estimated_pos || []).join(',')}] (置信度 ${Math.round((f.confidence || 0.8)*100)}%${f.error_blocks !== undefined ? `, 误差 ${f.error_blocks}格` : ''})</div>`
+    ).join('');
+    const vecHtml = ev && ev.vector_payload ? `
+      <details style="margin-top:4px;">
+        <summary style="cursor:pointer;color:var(--accent);font-size:10px;">查看传给大模型的温度特征向量 JSON (${ev.commander_mode}, ${ev.latency_ms}ms)</summary>
+        <pre class="vec-box">${JSON.stringify(ev.vector_payload, null, 1)}</pre>
+      </details>` : '';
+    return `<div class="bc-item ${b.source === 'llm_commander' ? 'llm' : ''}">
+      <div class="bc-meta">
+        <span>${b.source === 'llm_commander' ? '🤖 LLM 引导员广播' : '🚧 人工封路广播'}</span>
+        <span>Tick ${b.tick}</span>
+      </div>
+      <div>${b.message}</div>
+      ${infHtml}
+      ${ev && ev.error ? `<div style="color:#fca5a5;font-size:10px;margin-top:2px;">⚠ ${ev.error}</div>` : ''}
+      ${vecHtml}
+    </div>`;
+  }).join('');
 }
 
 function renderAlgoCompareTable() {
@@ -1409,7 +1729,7 @@ async function exportMinecraftObservationVideo() {
       centerX: 43.5,
       centerY: 7.5,
       centerZ: 35.5,
-      layers: { fire: true, smoke: true, trails: true, walls: true, labels: true }
+      layers: { fire: true, smoke: true, sensors: true, closures: true, trails: true, walls: true, labels: true }
     };
 
     if (camMode === 'orbit') {
@@ -1448,6 +1768,23 @@ async function exportMinecraftObservationVideo() {
     const rightInfo = `TICK ${String(tInt).padStart(3,'0')}/${maxT}  |  SAFE ${tm.safe_at_assembly}/${crowd.summary.num_agents}  |  FIRE ${hFr ? hFr.fire.length : 0}  |  SPEED ${BUNDLE.scenario.fireSpeedMultiplier ?? 1}x`;
     const mw = rctx.measureText(rightInfo).width;
     rctx.fillText(rightInfo, W - mw - 34, 46);
+
+    // Active emergency broadcast banner inside exported video
+    const bcs = crowd.broadcasts || [];
+    let activeBc = null;
+    for (const b of bcs) {
+      if (b.tick <= tInt && tInt - b.tick <= 26) activeBc = b;
+    }
+    if (activeBc) {
+      rctx.fillStyle = 'rgba(153, 27, 27, 0.90)';
+      rctx.fillRect(18, 72, W - 36, 36);
+      rctx.strokeStyle = '#f87171';
+      rctx.lineWidth = 1.2;
+      rctx.strokeRect(18, 72, W - 36, 36);
+      rctx.fillStyle = '#fef2f2';
+      rctx.font = 'bold 14px sans-serif';
+      rctx.fillText(`📢 [Tick ${activeBc.tick}] ${activeBc.message}`, 32, 95);
+    }
 
     // Bottom Minecraft actionbar
     rctx.fillStyle = 'rgba(9, 14, 26, 0.76)';
@@ -1567,9 +1904,22 @@ function bindUI() {
   };
 
   document.getElementById('placeFireBtn').onclick = () => enterPlacingMode({ type: 'add_fire' });
+  document.getElementById('placeClosureBtn').onclick = () => enterPlacingMode({ type: 'add_closure' });
   document.getElementById('placeAgentBtn').onclick = () => enterPlacingMode({ type: 'add_agent' });
   document.getElementById('cancelPlaceBtn').onclick = exitPlacingMode;
   document.getElementById('runSimBtn').onclick = runSimulationFromUI;
+
+  document.getElementById('commanderModeSel').onchange = e => {
+    configState.commanderMode = e.target.value;
+    document.getElementById('llmApiFields').style.display = e.target.value === 'llm_api' ? 'block' : 'none';
+  };
+  document.getElementById('cmdIntervalRange').oninput = e => {
+    configState.commanderInterval = Number(e.target.value);
+    document.getElementById('cmdIntervalVal').textContent = configState.commanderInterval + 't';
+  };
+  document.getElementById('chkLocalVision').onchange = e => {
+    configState.localVision = e.target.checked;
+  };
 
   // Export video button
   document.getElementById('openVideoBtn').onclick = () => { document.getElementById('videoModal').style.display = 'flex'; };
@@ -1592,7 +1942,7 @@ function bindUI() {
   document.getElementById('stepFwdBtn').onclick = () => { state.playing = false; playBtn.textContent = '▶ 播放'; state.tick = Math.min(state.maxTick, Math.floor(state.tick) + 1); renderKPIsAndChart(); };
   document.getElementById('scrubber').oninput = e => { state.tick = Number(e.target.value); renderKPIsAndChart(); };
 
-  for (const [id, k] of [['chkFire', 'fire'], ['chkSmoke', 'smoke'], ['chkTrails', 'trails'], ['chkWalls', 'walls'], ['chkLabels', 'labels'], ['chkOrbit', 'orbit']]) {
+  for (const [id, k] of [['chkFire', 'fire'], ['chkSmoke', 'smoke'], ['chkSensors', 'sensors'], ['chkClosures', 'closures'], ['chkTrails', 'trails'], ['chkWalls', 'walls'], ['chkLabels', 'labels'], ['chkOrbit', 'orbit']]) {
     document.getElementById(id).onchange = e => { state.layers[k] = e.target.checked; };
   }
 

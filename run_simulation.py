@@ -13,10 +13,13 @@ import time
 from pathlib import Path
 
 from evacuation.algorithms import has_algorithm, list_algorithms
+from evacuation.closures import ClosureManager
+from evacuation.commander import create_commander
 from evacuation.crowd import run_concurrent_crowd_simulation, sample_distributed_starts
 from evacuation.hazard import FireIgnition, HazardConfig, HazardField
 from evacuation.planner import run_single_agent_episode
 from evacuation.reward import RewardConfig
+from evacuation.sensors import SensorNetwork
 from evacuation.world import load_or_build_world
 
 
@@ -27,6 +30,9 @@ def main() -> None:
     parser.add_argument("--rebuild-world", action="store_true", help="Force re-parsing assets/a1 chunks")
     parser.add_argument("--agents", type=int, default=None, help="Override number of crowd agents")
     parser.add_argument("--workers", type=int, default=None, help="Override concurrent worker thread count")
+    parser.add_argument("--commander", default="builtin_thermal", choices=["off", "builtin_thermal"], help="Commander mode")
+    parser.add_argument("--close-stair", action="append", default=[], help="Manually close stairwell ID (e.g. STAIR_NC)")
+    parser.add_argument("--local-vision", type=int, default=0, help="Enable local vision radius (0 = global)")
     args = parser.parse_args()
 
     if not has_algorithm(args.algo):
@@ -128,6 +134,12 @@ def main() -> None:
     replan_interval = int(crowd_cfg.get("replanInterval", 8))
 
     starts = sample_distributed_starts(world, [ig.position for ig in ignitions], count=n_agents, seed=seed)
+    closure_mgr = ClosureManager(world, max_ticks=max_ticks)
+    for sid in args.close_stair:
+        closure_mgr.add_preset_closure(sid, start_tick=0, source="manual", reason="命令行手动封锁")
+    commander = create_commander({"mode": args.commander})
+    lvr = args.local_vision if args.local_vision > 0 else None
+
     crowd_res = run_concurrent_crowd_simulation(
         starts=starts,
         exits=exits_resolved,
@@ -139,13 +151,17 @@ def main() -> None:
         max_ticks=max_ticks,
         replan_interval=replan_interval,
         max_workers=n_workers,
+        closure_manager=closure_mgr,
+        sensor_network=SensorNetwork(world),
+        commander=commander,
+        local_vision_radius=lvr,
     )
     sr = crowd_res["summary"]
     print(
         f"      Crowd ({n_agents:2d}x)  : safe={sr['safe_at_assembly']}/{sr['num_agents']} "
         f"surv={sr['survival_rate']*100:.1f}% meanHP={sr['mean_final_hp']:.1f}% "
         f"meanAsmTick={sr['mean_assembly_tick']} meanReward={sr['mean_reward']:.1f} "
-        f"exitEntropy={sr['exit_balance_entropy']} wallMs={sr['total_sim_wall_ms']}",
+        f"closures={sr['closures_count']} broadcasts={sr['broadcasts_count']} wallMs={sr['total_sim_wall_ms']}",
         flush=True,
     )
 

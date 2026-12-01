@@ -19,9 +19,12 @@ from pathlib import Path
 from typing import List, Optional
 
 from evacuation.algorithms import has_algorithm, list_algorithms
+from evacuation.closures import ClosureManager
+from evacuation.commander import create_commander
 from evacuation.crowd import run_concurrent_crowd_simulation, sample_distributed_starts
 from evacuation.hazard import FireIgnition, HazardConfig, HazardField
 from evacuation.reward import RewardConfig
+from evacuation.sensors import SensorNetwork
 from evacuation.world import Coord, EvacuationWorld, load_or_build_world
 
 
@@ -41,6 +44,7 @@ class SimulationService:
             self.cache_path,
             rebuild=False,
         )
+        self.sensor_network = SensorNetwork(self.world)
         # Snap default landmarks once
         for ex in self.default_scenario["exits"]:
             ex["position"] = list(self.world.snap_node(tuple(ex["position"]), max_floor=1))
@@ -114,6 +118,8 @@ class SimulationService:
         return {
             "bounds": list(self.world.bounds),
             "algorithms": list_algorithms(),
+            "presetStairwells": ClosureManager.preset_manifest(),
+            "sensors": self.sensor_network.topology_manifest(),
             "defaultScenario": self.default_scenario,
             "defaultAgents": default_agents,
             "geometry": {
@@ -210,7 +216,18 @@ class SimulationService:
         replan_interval = max(2, min(30, int(payload.get("replanInterval", 8))))
         reward_cfg = RewardConfig()
 
-        # Run the user-configured simulation (supporting heterogeneous registered algorithms)
+        # 5. Setup manual closures, temperature sensor network, LLM commander, & local-vision switch
+        closure_mgr = ClosureManager(self.world, max_ticks=total_ticks)
+        closure_mgr.load_manual_closures(payload.get("closures"))
+
+        commander_cfg = payload.get("commander")
+        commander = create_commander(commander_cfg)
+        commander_interval = max(4, min(50, int((commander_cfg or {}).get("interval", 12))))
+
+        lvr_raw = payload.get("localVisionRadius")
+        local_vision_radius = int(lvr_raw) if (lvr_raw is not None and int(lvr_raw) > 0) else None
+
+        # Run the user-configured simulation (supporting closures, sensors, & LLM commander broadcasts)
         custom_crowd = run_concurrent_crowd_simulation(
             agent_specs=agent_specs,
             exits=exits_resolved,
@@ -222,6 +239,11 @@ class SimulationService:
             max_ticks=total_ticks,
             replan_interval=replan_interval,
             max_workers=max_workers,
+            closure_manager=closure_mgr,
+            sensor_network=SensorNetwork(self.world),
+            commander=commander,
+            commander_interval=commander_interval,
+            local_vision_radius=local_vision_radius,
         )
 
         max_frame_t = max(custom_crowd["summary"]["total_ticks"], 1)

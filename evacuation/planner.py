@@ -116,8 +116,17 @@ class RewardDrivenPlanner:
         phase: str,
         crowd_field: Optional[Dict[int, Dict[Coord, int]]] = None,
         local_crowd_field: Optional[Dict[int, Dict[Coord, float]]] = None,
+        blocked_cells: Optional[Set[Coord]] = None,
+        local_vision_radius: Optional[int] = None,
     ) -> List[Coord]:
-        """Find full-path reward-optimal trajectory from ``(start, start_tick)`` to ``targets``."""
+        """Find full-path reward-optimal trajectory from ``(start, start_tick)`` to ``targets``.
+
+        Respects ``blocked_cells`` (manual roadblocks & LLM commander broadcasts) as
+        hard impassable obstacles (except allowing an agent already standing inside a
+        newly closed zone to step out of it). When ``local_vision_radius`` is set,
+        only hazards within that Manhattan radius of ``start`` are perceived by the
+        individual agent (forcing reliance on commander broadcasts for distant fires).
+        """
         if start in targets:
             return [start]
 
@@ -132,6 +141,10 @@ class RewardDrivenPlanner:
         lethal_thr = hazard.config.lethal_fire_threshold
         total_h_ticks = hazard.total_ticks
         max_t = min(start_tick + self.horizon, total_h_ticks)
+        blocked = blocked_cells or set()
+        start_in_blocked = start in blocked
+        sx0, sy0, sz0 = start
+        vis_r = local_vision_radius
 
         # Scalar weights matching evaluate_transition() in evacuation/reward.py
         w_time = -cfg.step_time_cost
@@ -182,8 +195,20 @@ class RewardDrivenPlanner:
             lc_map = local_crowd_field.get(t_next) if local_crowd_field else None
 
             cy = cell[1]
+            cell_is_blocked = cell in blocked
             for nxt in edges[cell]:
-                if f_map.get(nxt, 0.0) >= lethal_thr:
+                # Hard roadblock constraint: cannot enter a closed stairwell/zone
+                # (only agents already inside a newly closed zone may step through to exit it)
+                if nxt in blocked and not (start_in_blocked and cell_is_blocked):
+                    continue
+
+                # If local_vision_radius is enabled, agent cannot perceive distant unseen fires
+                can_see = (
+                    vis_r is None
+                    or (abs(nxt[0] - sx0) + abs(nxt[1] - sy0) + abs(nxt[2] - sz0) <= vis_r)
+                )
+
+                if can_see and f_map.get(nxt, 0.0) >= lethal_thr:
                     continue
 
                 step_cost = w_time
@@ -192,23 +217,24 @@ class RewardDrivenPlanner:
                 if p_cell is not None and nxt == p_cell:
                     step_cost += w_turn
 
-                heat = h_map.get(nxt, 0.0)
-                if heat > 0.05:
-                    step_cost += w_heat * (heat ** 1.5)
-                smoke = s_map.get(nxt, 0.0)
-                if smoke > 0.04:
-                    step_cost += w_smoke * smoke
-                    if smoke > 0.25 and clearance[nxt] <= 1:
-                        step_cost += w_narrow * smoke
+                if can_see:
+                    heat = h_map.get(nxt, 0.0)
+                    if heat > 0.05:
+                        step_cost += w_heat * (heat ** 1.5)
+                    smoke = s_map.get(nxt, 0.0)
+                    if smoke > 0.04:
+                        step_cost += w_smoke * smoke
+                        if smoke > 0.25 and clearance[nxt] <= 1:
+                            step_cost += w_narrow * smoke
 
-                if f_map:
-                    nb_fire = f_map.get(nxt, 0.0)
-                    for nn in edges[nxt]:
-                        fv = f_map.get(nn, 0.0)
-                        if fv > nb_fire:
-                            nb_fire = fv
-                    if nb_fire > 0.25:
-                        step_cost += w_margin * (nb_fire ** 1.6)
+                    if f_map:
+                        nb_fire = f_map.get(nxt, 0.0)
+                        for nn in edges[nxt]:
+                            fv = f_map.get(nn, 0.0)
+                            if fv > nb_fire:
+                                nb_fire = fv
+                        if nb_fire > 0.25:
+                            step_cost += w_margin * (nb_fire ** 1.6)
 
                 if c_map is not None:
                     cn = c_map.get(nxt, 0)

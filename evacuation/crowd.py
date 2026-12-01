@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Set, Tuple
 
 from evacuation.algorithms import PlanContext, get_algorithm, has_algorithm
+from evacuation.closures import BroadcastAlert, ClosureManager
+from evacuation.commander import EvacuationCommander
 from evacuation.hazard import HazardField
 from evacuation.planner import compute_safe_exits
 from evacuation.reward import (
@@ -30,6 +32,7 @@ from evacuation.reward import (
     compute_fed_increment,
     evaluate_transition,
 )
+from evacuation.sensors import SensorNetwork
 from evacuation.world import Coord, EvacuationWorld
 
 
@@ -176,14 +179,28 @@ def run_concurrent_crowd_simulation(
     max_ticks: int = 210,
     replan_interval: int = 8,
     max_workers: int = 8,
+    closure_manager: Optional[ClosureManager] = None,
+    sensor_network: Optional[SensorNetwork] = None,
+    commander: Optional[EvacuationCommander] = None,
+    commander_interval: int = 12,
+    local_vision_radius: Optional[int] = None,
 ) -> dict:
-    """Execute concurrent multi-agent crowd evacuation (supporting per-agent algorithms!).
-
-    Callers may pass either:
-    - ``agent_specs``: list of ``{"id": "R01", "start": [x,y,z], "algorithm": "reward_driven"}``
-    - or ``starts`` + uniform ``algorithm`` (backward-compatible).
+    """Execute concurrent multi-agent crowd evacuation with roadblocks,
+    temperature sensors, and optional LLM Commander broadcast integration.
     """
     t_wall_start = time.perf_counter()
+
+    # Initialize closure manager & sensor network if not explicitly supplied
+    if closure_manager is None:
+        closure_manager = ClosureManager(world, max_ticks=max_ticks)
+    if sensor_network is None:
+        sensor_network = SensorNetwork(world)
+    sensor_network.reset()
+
+    sensor_frames: List[dict] = []
+    commander_events: List[dict] = []
+    topo_manifest = sensor_network.topology_manifest()
+    stair_manifest = ClosureManager.preset_manifest()
 
     # Normalize agent specifications
     resolved_specs: List[dict] = []
@@ -200,10 +217,12 @@ def run_concurrent_crowd_simulation(
         for idx, st in enumerate(starts or []):
             resolved_specs.append({"id": f"R{idx + 1:02d}", "start": st, "algorithm": algorithm, "params": None})
 
-    # Precompute geodesic potential fields
+    # Precompute geodesic potential fields respecting initial active roadblocks
+    current_blocked: Set[Coord] = closure_manager.active_blocked_cells(0)
     active_exits = compute_safe_exits(exits, hazard, 0)
     exit_set = set(active_exits)
-    exit_dist = world.geodesic_distances(active_exits)
+    unblocked_exit_dist = world.geodesic_distances(active_exits)
+    exit_dist = world.geodesic_distances(active_exits, blocked=current_blocked) if current_blocked else dict(unblocked_exit_dist)
 
     # Precompute outdoor assembly safe zones (radius <= 8 outdoor)
     asm_zones: Dict[Coord, Set[Coord]] = {}
@@ -214,7 +233,12 @@ def run_concurrent_crowd_simulation(
             if n[1] <= 4 and abs(n[0] - center[0]) + abs(n[2] - center[2]) <= 8
         }
     all_asm_zone_cells: Set[Coord] = set().union(*asm_zones.values())
-    asm_joint_dist = world.geodesic_distances(assembly_points)
+    unblocked_asm_dist = world.geodesic_distances(assembly_points)
+    asm_joint_dist = world.geodesic_distances(assembly_points, blocked=current_blocked) if current_blocked else dict(unblocked_asm_dist)
+
+    # Sample initial sensor snapshot t=0
+    snap0 = sensor_network.sample(hazard, 0)
+    sensor_frames.append({"t": 0, "readings": snap0["readings"]})
 
     # Instantiate algorithm objects per agent
     algo_instances = {}
@@ -265,19 +289,23 @@ def run_concurrent_crowd_simulation(
         tick: int,
         cur_exit_set: Set[Coord],
         cur_exit_dist: Dict[Coord, float],
+        cur_asm_dist: Dict[Coord, float],
         crowd_snap: Optional[Dict[int, Dict[Coord, int]]],
         local_crowd_snap: Optional[Dict[int, Dict[Coord, float]]],
         occupied_asm_cells: Set[Coord],
+        blocked_snap: Set[Coord],
+        broadcasts_snap: List[dict],
     ) -> Tuple[str, List[Coord], float]:
         t_s = time.perf_counter()
         if ag.phase == PHASE_TO_EXIT:
             targets = cur_exit_set
-            pfield = cur_exit_dist
+            # If blocked closures cut off an agent's isolated pocket, gracefully fall back to unblocked potential
+            pfield = cur_exit_dist if ag.pos in cur_exit_dist else unblocked_exit_dist
         else:
             targets = all_asm_zone_cells - occupied_asm_cells
             if not targets:
                 targets = all_asm_zone_cells
-            pfield = asm_joint_dist
+            pfield = cur_asm_dist if ag.pos in cur_asm_dist else unblocked_asm_dist
 
         algo_obj = algo_instances[ag.agent_id]
         ctx = PlanContext(
@@ -294,6 +322,9 @@ def run_concurrent_crowd_simulation(
             crowd_field=crowd_snap if algo_obj.uses_crowd_field else None,
             local_crowd_field=local_crowd_snap if algo_obj.uses_crowd_field else None,
             fed=ag.fed,
+            blocked_cells=blocked_snap,
+            broadcasts=broadcasts_snap,
+            local_vision_radius=local_vision_radius,
         )
         path = algo_obj.plan(ctx)
         if not path:
@@ -304,6 +335,7 @@ def run_concurrent_crowd_simulation(
     agent_by_id = {ag.agent_id: ag for ag in agents}
     occupied_asm: Set[Coord] = set()
     any_crowd_aware = any(algo_instances[ag.agent_id].uses_crowd_field for ag in agents)
+    cur_broadcasts = closure_manager.active_broadcasts_up_to(0)
 
     with ThreadPoolExecutor(max_workers=max(1, min(max_workers, len(agents)))) as pool:
         rounds = 2 if (any_crowd_aware and len(agents) > 1) else 1
@@ -313,7 +345,11 @@ def run_concurrent_crowd_simulation(
             )
             t_wave = time.perf_counter()
             futures = [
-                pool.submit(plan_single_worker, ag, 0, exit_set, exit_dist, crowd_snap, local_snap, occupied_asm)
+                pool.submit(
+                    plan_single_worker,
+                    ag, 0, exit_set, exit_dist, asm_joint_dist,
+                    crowd_snap, local_snap, occupied_asm, current_blocked, cur_broadcasts,
+                )
                 for ag in agents
             ]
             for fut in futures:
@@ -334,18 +370,82 @@ def run_concurrent_crowd_simulation(
                 break
             final_tick = t + 1
 
+            # 1. Sample building temperature sensors & invoke LLM Commander on schedule
+            commander_broadcasted = False
+            if t > 0:
+                ssnap = sensor_network.sample(hazard, t)
+                sensor_frames.append({"t": t, "readings": ssnap["readings"]})
+                if commander is not None and (t == 4 or (t % max(4, commander_interval) == 0)):
+                    llm_payload = sensor_network.to_llm_payload(ssnap)
+                    decision = commander.decide(
+                        tick=t,
+                        sensor_payload=llm_payload,
+                        topology_manifest=topo_manifest,
+                        stairwell_manifest=stair_manifest,
+                        already_closed_ids=closure_manager.closed_preset_ids(),
+                    )
+                    if decision is not None:
+                        # Compute localization error against actual ignition sources for research telemetry
+                        actual_fires = [ig.position for ig in hazard.ignitions if ig.start_tick <= t]
+                        for inf in decision.inferred_fires:
+                            ep = inf.get("estimated_pos")
+                            if ep and actual_fires:
+                                err = min(abs(ep[0] - af[0]) + abs(ep[1] - af[1]) + abs(ep[2] - af[2]) for af in actual_fires)
+                                inf["error_blocks"] = round(err, 1)
+
+                        issued_ids = []
+                        for cl in decision.closures:
+                            z = closure_manager.add_preset_closure(
+                                preset_id=cl["target_id"],
+                                start_tick=t,
+                                source="llm_commander",
+                                reason=cl.get("reason", "引导员温度监测封锁"),
+                                emit_broadcast=False,
+                            )
+                            if z is not None:
+                                issued_ids.append(z.id)
+                        if decision.broadcast_message:
+                            closure_manager.add_broadcast_only(
+                                BroadcastAlert(
+                                    tick=t,
+                                    source="llm_commander",
+                                    message=decision.broadcast_message,
+                                    closure_ids=issued_ids,
+                                    inferred_fires=decision.inferred_fires,
+                                    reasoning=decision.reasoning,
+                                )
+                            )
+                        commander_events.append(decision.to_dict())
+                        if issued_ids:
+                            commander_broadcasted = True
+
+            # 2. Check dynamic roadblock & safe-exit changes -> recompute blocked geodesic potentials!
+            new_blocked = closure_manager.active_blocked_cells(t)
+            blocked_changed = new_blocked != current_blocked
+            if blocked_changed:
+                current_blocked = new_blocked
+
             new_safe = compute_safe_exits(exits, hazard, t)
             exits_changed = set(new_safe) != exit_set
             if exits_changed:
                 active_exits = new_safe
                 exit_set = set(active_exits)
-                exit_dist = world.geodesic_distances(active_exits)
+                unblocked_exit_dist = world.geodesic_distances(active_exits)
 
+            if blocked_changed or exits_changed:
+                exit_dist = world.geodesic_distances(active_exits, blocked=current_blocked) if current_blocked else dict(unblocked_exit_dist)
+                asm_joint_dist = world.geodesic_distances(assembly_points, blocked=current_blocked) if current_blocked else dict(unblocked_asm_dist)
+
+            cur_broadcasts = closure_manager.active_broadcasts_up_to(t)
+
+            # 3. Trigger concurrent replanning when closures/broadcasts/hazards change
             to_replan: List[AgentState] = []
             for ag in active:
                 algo_obj = algo_instances[ag.agent_id]
                 reason = False
-                if ag.plan_idx + 1 >= len(ag.plan):
+                if blocked_changed or commander_broadcasted:
+                    reason = True
+                elif ag.plan_idx + 1 >= len(ag.plan):
                     reason = True
                 elif exits_changed and ag.phase == PHASE_TO_EXIT:
                     reason = True
@@ -356,6 +456,12 @@ def run_concurrent_crowd_simulation(
                 else:
                     look = ag.plan[ag.plan_idx + 1 : min(len(ag.plan), ag.plan_idx + 8)]
                     for k, cell in enumerate(look, start=1):
+                        if cell in current_blocked:
+                            reason = True
+                            break
+                        if local_vision_radius is not None:
+                            if abs(cell[0] - ag.pos[0]) + abs(cell[1] - ag.pos[1]) + abs(cell[2] - ag.pos[2]) > local_vision_radius:
+                                continue
                         if hazard.is_lethal(cell, t + k):
                             reason = True
                             break
@@ -372,9 +478,14 @@ def run_concurrent_crowd_simulation(
                     build_crowd_reservation_fields(agents, world, t) if any_crowd_aware else (None, None)
                 )
                 occ_copy = set(occupied_asm)
+                blk_copy = set(current_blocked)
                 t_wave = time.perf_counter()
                 futures = [
-                    pool.submit(plan_single_worker, ag, t, exit_set, exit_dist, crowd_snap, local_snap, occ_copy)
+                    pool.submit(
+                        plan_single_worker,
+                        ag, t, exit_set, exit_dist, asm_joint_dist,
+                        crowd_snap, local_snap, occ_copy, blk_copy, cur_broadcasts,
+                    )
                     for ag in to_replan
                 ]
                 for fut in futures:
@@ -409,7 +520,8 @@ def run_concurrent_crowd_simulation(
                     cap = 3
 
                 swap_conflict = (desired, ag.pos) in used_edges and desired != ag.pos
-                if next_occ[desired] < cap and not swap_conflict and not hazard.is_lethal(desired, t_next):
+                blocked_move = desired in current_blocked and ag.pos not in current_blocked
+                if next_occ[desired] < cap and not swap_conflict and not blocked_move and not hazard.is_lethal(desired, t_next):
                     chosen = desired
                     ag.plan_idx += 1
                     ag.stall_ticks = 0
@@ -424,7 +536,12 @@ def run_concurrent_crowd_simulation(
                         risk_aware = algo_instances[ag.agent_id].uses_crowd_field
                         for nb in world.edges[ag.pos]:
                             nb_cap = 3 if nb in all_asm_zone_cells else (2 if world.clearance[nb] >= 3 else 1)
-                            if next_occ[nb] >= nb_cap or (nb, ag.pos) in used_edges or hazard.is_lethal(nb, t_next):
+                            if (
+                                next_occ[nb] >= nb_cap
+                                or (nb, ag.pos) in used_edges
+                                or (nb in current_blocked and ag.pos not in current_blocked)
+                                or hazard.is_lethal(nb, t_next)
+                            ):
                                 continue
                             sc = pfield.get(nb, 999.0)
                             if risk_aware:
@@ -623,6 +740,10 @@ def run_concurrent_crowd_simulation(
         "concurrency_speedup": round(total_thread_cpu_ms / max(1.0, total_parallel_wall_ms), 2),
         "total_sim_wall_ms": round(total_wall_ms, 1),
         "by_algorithm": by_algo,
+        "closures_count": len(closure_manager.zones),
+        "broadcasts_count": len(closure_manager.broadcasts),
+        "commander_decisions": len(commander_events),
+        "local_vision_radius": local_vision_radius,
     }
 
     agents_out = []
@@ -651,4 +772,9 @@ def run_concurrent_crowd_simulation(
         "summary": summary,
         "tick_metrics": tick_metrics,
         "agents": agents_out,
+        "closures": closure_manager.export_zones(),
+        "broadcasts": closure_manager.export_broadcasts(),
+        "commander_events": commander_events,
+        "sensor_manifest": topo_manifest,
+        "sensor_frames": sensor_frames,
     }

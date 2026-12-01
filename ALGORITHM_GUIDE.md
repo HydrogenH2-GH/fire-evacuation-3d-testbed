@@ -47,8 +47,13 @@ class EvacuationAlgorithm(ABC):
 | `ctx.hazard` | `HazardField` | 3D 动态灾害场：`get_fire(cell, t)`、`get_heat(cell, t)`、`get_smoke(cell, t)`、`get_visibility(cell, t)`、`is_lethal(cell, t)`、`neighborhood_fire_pressure(cell, t)` |
 | `ctx.crowd_field` | `Optional[Dict[int, Dict[Coord, int]]]` | 未来各时刻 `t` 每个格子的预测占用人数（单人模式或 `uses_crowd_field=False` 时为 `None`） |
 | `ctx.local_crowd_field` | `Optional[Dict[int, Dict[Coord, float]]]` | 未来各时刻 `t` 每个格子 1-hop 邻域的预测人流密度 |
+| `ctx.blocked_cells` | `Set[Coord]` | 当前生效的**人工封路 + LLM 引导员广播封锁**不可通行格集合（测地势场 `ctx.potential_field` 已自动绕开这些区域重算） |
+| `ctx.broadcasts` | `List[dict]` | 当前已广播的应急指令列表（含 `tick`、`source`、`message`、`closure_ids`、`inferred_fires`） |
+| `ctx.local_vision_radius` | `Optional[int]` | 当开启「个体局部盲视野」时为感知半径（如 `10`），`None` 表示全局可见 |
 | `ctx.reward_cfg` | `RewardConfig` | 测试台统一奖励权重（详见 [`evacuation/reward.py`](evacuation/reward.py)） |
 | `ctx.params` | `dict` | 额外自定义参数 |
+
+> **接入自定义 LLM / 引导员角色**：除个体寻路算法外，还可在 [`evacuation/commander.py`](evacuation/commander.py) 中继承 `EvacuationCommander` 实现自定义引导员，接收 `SensorNetwork` 输出的对齐温度特征向量 `feature_matrix` (`[temp_c, delta_t, smoke, alert_level]`) 与静态拓扑清单，输出推测火点、封锁楼梯列表与全员广播文本。
 
 ### 返回值约定
 - 返回一个坐标列表 `List[(x, y, z)]`，首元素为 `ctx.start`，相邻两项必须是 `ctx.world.edges[u]` 中的相邻格（或与自身相同表示原地等待 1 步）。

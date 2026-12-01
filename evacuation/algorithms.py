@@ -34,6 +34,9 @@ class PlanContext:
     crowd_field: Optional[Dict[int, Dict[Coord, int]]] = None
     local_crowd_field: Optional[Dict[int, Dict[Coord, float]]] = None
     fed: float = 0.0
+    blocked_cells: Set[Coord] = field(default_factory=set)
+    broadcasts: List[dict] = field(default_factory=list)
+    local_vision_radius: Optional[int] = None
     params: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -131,6 +134,8 @@ class RewardDrivenAlgorithm(EvacuationAlgorithm):
             phase=ctx.phase,
             crowd_field=ctx.crowd_field,
             local_crowd_field=ctx.local_crowd_field,
+            blocked_cells=ctx.blocked_cells,
+            local_vision_radius=ctx.local_vision_radius,
         )
 
 

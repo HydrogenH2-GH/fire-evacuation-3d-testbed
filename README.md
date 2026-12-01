@@ -18,14 +18,17 @@
 ├── evacuation/
 │   ├── world.py                   # 3D 可通行导航图与建筑语义解析（楼梯/门/净宽/燃料负载）
 │   ├── hazard.py                  # 燃料相关 + 浮力驱动的 3D 火焰、热辐射与烟雾扩散模型
+│   ├── sensors.py                 # 18 点位楼内温度传感器网络与 LLM 对齐温度特征向量输出
+│   ├── closures.py                # 封路管理器（6 大楼梯间预设封锁 + 自定义封路 + 全员广播总线）
+│   ├── commander.py               # LLM 引导员接口（OpenAI 兼容真实大模型 + 离线温度推理引导员）
 │   ├── reward.py                  # AgentObservation 观测结构、FED 伤亡模型与分解奖励函数
-│   ├── planner.py                 # 参考示例：奖励函数驱动前瞻时空 A* 寻路器
+│   ├── planner.py                 # 参考示例：奖励函数驱动前瞻时空 A* 寻路器（支持封路与局部视野）
 │   ├── algorithms.py              # 可插拔算法注册表（默认仅注册 reward_driven 示例）
 │   ├── custom_algorithms.py       # ★ 自定义算法接入文件（在此注册后前后端自动发现）
-│   ├── crowd.py                   # 多线程并发群体疏散引擎（支持不同个体绑定不同算法）
+│   ├── crowd.py                   # 多线程并发群体疏散引擎（集成传感器、封路重规划与引导员广播）
 │   └── server.py                  # 本地交互式 HTTP API 服务
 └── visualizer/
-    └── index.html                 # 交互式 3D 仿真控制台（调参、地图点选、3D 回放与 .webm 录屏）
+    └── index.html                 # 交互式 3D 仿真控制台（调参、封路、LLM 引导员、3D 回放与录屏）
 ```
 
 ---
